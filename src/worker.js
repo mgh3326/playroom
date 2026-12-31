@@ -1,5 +1,7 @@
-// Serves uploaded folders at /p/<id>/ until their date. GET and HEAD only.
-import { fileKey, isExpired, isId, metaKey, parseMeta } from './shared.js';
+// Serves uploaded folders at /p/<id>/ until their date, and takes and hands out
+// review notes. Everything else is GET and HEAD only.
+import { NoteRefusal, notesAfter, takeNote } from './notes.js';
+import { fileKey, isCursor, isExpired, isId, metaKey, notesSettings, parseMeta } from './shared.js';
 
 const MAX_CACHE_SECONDS = 3600;
 
@@ -70,9 +72,65 @@ function parseRange(header, size) {
   return { start, end: Math.min(last, size - 1) };
 }
 
+const json = (request, body) =>
+  plain(request, 200, JSON.stringify(body), { 'Content-Type': 'application/json' });
+
+async function readMeta(env, id) {
+  const stored = await env.BUCKET.get(metaKey(id));
+  return stored ? parseMeta(await stored.text()) : null;
+}
+
+const refuse = (request, error) => {
+  if (!(error instanceof NoteRefusal)) throw error;
+  return plain(request, error.status, `${error.message}\n`, error.headers);
+};
+
+/** POST /p/<id>/notes, only from the page itself. */
+async function postNote(request, env, url, clock) {
+  const route = /^\/p\/([^/]+)\/notes$/.exec(url.pathname);
+  if (!route || !isId(route[1])) return notFound(request);
+  // Before any look-up, so another site learns nothing about which pages exist.
+  if (request.headers.get('Origin') !== url.origin) return plain(request, 403, 'Forbidden.\n');
+  const meta = await readMeta(env, route[1]);
+  if (!notesSettings(meta)) return notFound(request);
+  try {
+    return json(request, { id: await takeNote(request, env.BUCKET, route[1], meta, clock) });
+  } catch (error) {
+    return refuse(request, error);
+  }
+}
+
+// Both sides are hashed first, so the comparison takes the same time for any guess.
+async function sameKey(given, expected) {
+  const [a, b] = await Promise.all(
+    [given, expected].map(async (value) => {
+      const bytes = new TextEncoder().encode(value);
+      return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    }),
+  );
+  return a.reduce((difference, byte, index) => difference | (byte ^ b[index]), 0) === 0;
+}
+
+/** GET /notes?after=<cursor>, for the holder of the read key. */
+async function readNotes(request, env, url) {
+  // Without a key of its own set, this address does not exist.
+  if (!env.NOTES_READ_KEY) return notFound(request);
+  const given = /^Bearer (.+)$/.exec(request.headers.get('Authorization') ?? '')?.[1];
+  if (!(await sameKey(given ?? '', env.NOTES_READ_KEY))) return plain(request, 401, 'Unauthorized.\n');
+  const after = url.searchParams.get('after') || '0';
+  if (!isCursor(after)) return plain(request, 400, 'Bad cursor.\n');
+  try {
+    return json(request, await notesAfter(env.BUCKET, after));
+  } catch (error) {
+    return refuse(request, error);
+  }
+}
+
 export async function handle(request, env, clock = Date.now) {
-  if (request.method !== 'GET' && request.method !== 'HEAD') return notFound(request);
   const url = new URL(request.url);
+  if (request.method === 'POST') return postNote(request, env, url, clock);
+  if (request.method !== 'GET' && request.method !== 'HEAD') return notFound(request);
+  if (url.pathname === '/notes' && request.method === 'GET') return readNotes(request, env, url);
   if (url.pathname === '/robots.txt') {
     return plain(request, 200, 'User-agent: *\nDisallow: /\n', {
       'Cache-Control': `public, max-age=${MAX_CACHE_SECONDS}`,
@@ -83,8 +141,7 @@ export async function handle(request, env, clock = Date.now) {
   if (!route || !isId(route[1])) return notFound(request);
   const [, id, rest] = route;
 
-  const stored = await env.BUCKET.get(metaKey(id));
-  const meta = stored ? parseMeta(await stored.text()) : null;
+  const meta = await readMeta(env, id);
   if (!meta) return notFound(request);
   // Read the clock after the storage round trip, not before it.
   const now = clock();

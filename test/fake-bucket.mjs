@@ -5,6 +5,7 @@ import { fileKey, metaKey } from '../src/shared.js';
 
 export class FakeBucket {
   objects = new Map();
+  custom = new Map();
   log = [];
   /** Return an Error from here to make one storage call fail. */
   fail = () => null;
@@ -45,8 +46,39 @@ export class FakeBucket {
 
   // The worker's side (the R2 binding).
   get binding() {
-    const describe = (body) => ({ size: body.length });
+    const etagOf = (body) => createHash('md5').update(body).digest('hex');
+    const describe = (body) => ({ size: body.length, etag: etagOf(body) });
     return {
+      // Conditions as R2 applies them: a refused put returns null.
+      put: async (key, value, options = {}) => {
+        this.#enter('put', key);
+        const current = this.objects.get(key);
+        const { onlyIf } = options;
+        if (onlyIf instanceof Headers) {
+          if (onlyIf.get('If-None-Match') !== '*') throw new Error('unexpected condition');
+          if (current) return null;
+        } else if (onlyIf) {
+          if (!current || etagOf(current) !== onlyIf.etagMatches) return null;
+        }
+        this.set(key, value);
+        this.custom.set(key, options.customMetadata);
+        return describe(this.objects.get(key));
+      },
+      list: async ({ prefix = '', startAfter = '', cursor = '', limit = 1000, include = [] } = {}) => {
+        this.#enter('list', prefix);
+        const after = cursor > startAfter ? cursor : startAfter;
+        const keys = [...this.objects.keys()].filter((key) => key.startsWith(prefix) && key > after).sort();
+        const page = keys.slice(0, limit);
+        return {
+          objects: page.map((key) => ({
+            key,
+            ...describe(this.objects.get(key)),
+            customMetadata: include.includes('customMetadata') ? this.custom.get(key) : undefined,
+          })),
+          truncated: keys.length > limit,
+          cursor: keys.length > limit ? page.at(-1) : undefined,
+        };
+      },
       head: async (key) => {
         this.#enter('head', key);
         const body = this.objects.get(key);

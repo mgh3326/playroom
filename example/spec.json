@@ -1,0 +1,28 @@
+{
+  "title": "Example review",
+  "language": "ko",
+  "items": [
+    { "type": "pair", "question": "고친 뒤가 더 나아 보이나요?", "before": "media/before.png", "after": "media/after.png" },
+    { "type": "film", "question": "움직임이 자연스러운가요?", "file": "media/film.mp4", "marks": [1, 2.5] },
+    {
+      "type": "turn",
+      "question": "어느 쪽에서 봐도 괜찮은가요?",
+      "frames": [
+        "media/turn-01.png",
+        "media/turn-02.png",
+        "media/turn-03.png",
+        "media/turn-04.png",
+        "media/turn-05.png",
+        "media/turn-06.png",
+        "media/turn-07.png",
+        "media/turn-08.png",
+        "media/turn-09.png",
+        "media/turn-10.png",
+        "media/turn-11.png",
+        "media/turn-12.png"
+      ]
+    },
+    { "type": "still", "question": "저녁 색감은 어떤가요?", "file": "media/still.png" },
+    { "type": "link", "question": "직접 해 보니 어땠나요?", "url": "https://example.com/" }
+  ]
+}
