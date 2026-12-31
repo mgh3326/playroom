@@ -1,0 +1,11 @@
+version: 1
+enabled: true
+required_checks: ['CI ok']
+watch_checks: ['CI ok']
+blocking:
+  - paths: ['wrangler.jsonc', '.github/workflows/**', '.mergewake/**']
+    reason: Deploy settings, workflows and policy can open or authorize something a revert does not take back.
+review_gate:
+  land: graded
+fast_lane:
+  max_changed_lines: 50
