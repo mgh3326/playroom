@@ -35,3 +35,47 @@ export function parseMeta(text) {
 
 /** A folder is expired from the exact instant written in meta.json. */
 export const isExpired = (meta, now) => now >= Date.parse(meta.expires);
+
+// Review notes. The log lives outside p/, so removing a folder keeps its notes.
+export const NOTE_LIMITS = {
+  items: 100,
+  textLetters: 500,
+  bodyBytes: 2000,
+  perPage: 200,
+  perHour: 60,
+  perRead: 100,
+};
+export const CHOICES = ['good', 'fix', 'unsure'];
+export const LOG_PREFIX = 'notes/log/';
+export const HEAD_KEY = 'notes/head';
+export const stateKey = (id) => `p/${id}/notes-state.json`;
+// Fixed width, so the order of the names is the order of the numbers.
+export const logKey = (seq) => `${LOG_PREFIX}${String(seq).padStart(16, '0')}`;
+export const seqOf = (key) => Number(key.slice(LOG_PREFIX.length));
+export const isCursor = (value) => /^(0|[1-9]\d{0,15})$/.test(value) && Number.isSafeInteger(Number(value));
+
+/** Letters as a person counts them: code points of the composed form. */
+export const letters = (text) => [...text.normalize('NFC')].length;
+
+export const isTask = (value) => Number.isSafeInteger(value) && value > 0;
+
+/** What meta.json says about notes, or null when the page takes none. */
+export function notesSettings(meta) {
+  const notes = meta?.notes;
+  const usable =
+    Number.isInteger(notes?.items) &&
+    notes.items >= 1 &&
+    notes.items <= NOTE_LIMITS.items &&
+    (notes.task === null || isTask(notes.task));
+  return usable ? notes : null;
+}
+
+/** A stored log entry, or null for the empty marker left where an old one was. */
+export function parseNote(text) {
+  try {
+    const note = JSON.parse(text);
+    return typeof note?.id === 'string' ? note : null;
+  } catch {
+    return null;
+  }
+}
