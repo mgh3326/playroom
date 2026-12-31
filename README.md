@@ -80,7 +80,7 @@ A JSON file. File names are relative to it and stay inside its folder; links and
 | `still` | `file`. |
 | `link` | `url`: `https://…`, or `/p/…` for another folder here. |
 
-Pictures are `.png .jpg .jpeg .webp .gif .avif .svg`, sent as they are. A page loads only the items near the one on screen, but keep pictures small: at 4 Mbit/s, 400 kB takes most of a second. `node example/make.mjs` draws the example's pictures again (the film needs `ffmpeg`).
+Pictures are `.png .jpg .jpeg .webp .gif .avif`, sent as they are. A page loads only the items near the one on screen, but keep pictures small: at 4 Mbit/s, 400 kB takes most of a second. `node example/make.mjs` draws the example's pictures again (the film needs `ffmpeg`).
 
 ### Notes
 
