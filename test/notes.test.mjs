@@ -196,6 +196,17 @@ test('notes arriving at once are numbered without a gap or a loss', async () => 
   assert.deepEqual([...ids].sort(), stored.map((answer) => answer.id).sort());
 });
 
+test('pages that send at once never take the same number', async () => {
+  const { send, read, addPage, logged } = setup();
+  const pages = Array.from({ length: 6 }, (_, i) => pageId(i + 1));
+  pages.forEach((id) => addPage(id));
+  const answers = await Promise.all(pages.map((id) => send({}, { id })));
+  assert.deepEqual(answers.map((answer) => answer.status), Array(6).fill(200));
+  assert.deepEqual(logged(), pages.map((_, i) => logKey(i + 1)));
+  const ids = (await read()).body.notes.map((note) => note.id);
+  assert.deepEqual([...ids].sort(), answers.map((answer) => answer.id).sort());
+});
+
 test('a note whose writing failed half way is completed by the same key, once', async () => {
   const { bucket, post, read, logged } = setup();
   const body = { key: newKey(), item: 1, text: 'survives' };
