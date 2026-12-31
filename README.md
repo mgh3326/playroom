@@ -15,11 +15,12 @@ Handing someone a link to try a build or look at a page, and having that link st
 Node 22 or newer. The command needs no installed packages.
 
 ```sh
-export CLOUDFLARE_API_TOKEN=…     # R2 token with Admin Read & Write (see Deploy)
+export CLOUDFLARE_API_TOKEN=…
 export CLOUDFLARE_ACCOUNT_ID=…
 export PLAYROOM_ORIGIN=https://playroom.<your-subdomain>.workers.dev
-# export PLAYROOM_BUCKET=…        # default: playroom
 ```
+
+The token is the R2 token described under Deploy. If your bucket is not called `playroom`, set `PLAYROOM_BUCKET` as well.
 
 | Command | What it does |
 |---|---|
@@ -30,7 +31,7 @@ export PLAYROOM_ORIGIN=https://playroom.<your-subdomain>.workers.dev
 | `node bin/playroom.mjs prune [--dry-run]` | Removes the expired folders, and only those. |
 | `node bin/playroom.mjs size` | How much of the bucket is in use. |
 
-The id is the part of the address after `/p/`.
+The id is the part of the address between `/p/` and the last `/`.
 
 An upload that fails removes what it had sent. One that is killed half way (Ctrl-C, a closed laptop) leaves files that nobody can open; `list` shows it as `incomplete` and `rm` removes it.
 
@@ -54,11 +55,15 @@ All folders share one host name, so they also share the browser's storage for it
 
 ## Deploy
 
+Deploying needs Node 22.19 or newer, which Wrangler asks for.
+
+Wrangler reads `CLOUDFLARE_API_TOKEN` too, and would use the command's R2 token in place of your own login. So every `wrangler` command that touches your account is run without it, with `env -u`:
+
 ```sh
 npm ci
-npx wrangler login
-npx wrangler r2 bucket create playroom
-npx wrangler deploy
+env -u CLOUDFLARE_API_TOKEN npx wrangler login
+env -u CLOUDFLARE_API_TOKEN npx wrangler r2 bucket create playroom
+env -u CLOUDFLARE_API_TOKEN npx wrangler deploy
 ```
 
 `deploy` prints the worker's address; that is `PLAYROOM_ORIGIN`. Keep the bucket private: do not turn on its public `r2.dev` address or give it a domain.
@@ -74,13 +79,13 @@ For another bucket name, change `bucket_name` in `wrangler.jsonc` and set `PLAYR
 To close one folder, `rm ID`. To stop serving all of them at once, delete the worker:
 
 ```sh
-npx wrangler delete
+env -u CLOUDFLARE_API_TOKEN npx wrangler delete
 ```
 
 Then remove the data. Run `node bin/playroom.mjs list` and `rm` each folder, including the `incomplete` ones, until `size` shows nothing used; a bucket can only be deleted when empty:
 
 ```sh
-npx wrangler r2 bucket delete playroom
+env -u CLOUDFLARE_API_TOKEN npx wrangler r2 bucket delete playroom
 ```
 
 Finally, delete the API token.
@@ -88,7 +93,9 @@ Finally, delete the API token.
 ## Working on it
 
 ```sh
-node --test                        # no network, a fake bucket
-npx wrangler deploy --dry-run      # builds the worker without sending it
-npx wrangler dev                   # serves it locally with local storage
+node --test
+npx wrangler deploy --dry-run
+npx wrangler dev
 ```
+
+These run the tests (no network, a fake bucket), build the worker without sending it, and serve it locally with local storage.
