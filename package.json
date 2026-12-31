@@ -1,0 +1,17 @@
+{
+  "name": "playroom",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Opens a folder of static files at a long random address for a limited time.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}
