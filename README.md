@@ -15,7 +15,7 @@ Handing someone a link to try a build or look at a page, and having that link st
 Node 22 or newer. The command needs no installed packages.
 
 ```sh
-export CLOUDFLARE_API_TOKEN=…     # may read and write the bucket's objects
+export CLOUDFLARE_API_TOKEN=…     # R2 token with Admin Read & Write (see Deploy)
 export CLOUDFLARE_ACCOUNT_ID=…
 export PLAYROOM_ORIGIN=https://playroom.<your-subdomain>.workers.dev
 # export PLAYROOM_BUCKET=…        # default: playroom
@@ -61,7 +61,11 @@ npx wrangler r2 bucket create playroom
 npx wrangler deploy
 ```
 
-`deploy` prints the worker's address; that is `PLAYROOM_ORIGIN`. For the command, create an API token that may read and write R2 objects. Keep the bucket private: do not turn on its public `r2.dev` address or give it a domain.
+`deploy` prints the worker's address; that is `PLAYROOM_ORIGIN`. Keep the bucket private: do not turn on its public `r2.dev` address or give it a domain.
+
+For the command, create an R2 API token with **Admin Read & Write** (the permission is called `Workers R2 Storage Write`) and use its token value. An "Object Read & Write" token does not work: those are for R2's S3 API only, and the command uses Cloudflare's REST API. Be aware of what you are creating: this token reaches every bucket in the account, and can create and delete buckets and change their settings. Guard it, and delete it when you stop using it.
+
+After the first deploy, `put` a small folder and `rm` it, to see that the token can do both.
 
 For another bucket name, change `bucket_name` in `wrangler.jsonc` and set `PLAYROOM_BUCKET` to the same value.
 
