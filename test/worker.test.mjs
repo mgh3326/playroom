@@ -217,6 +217,7 @@ test('brotli wasm keeps its stored bytes, typed as wasm and marked br', async ()
   const response = await ask(`/p/${ID}/Build/demo.wasm.br`);
   assert.equal(response.headers.get('content-type'), 'application/wasm');
   assert.equal(response.headers.get('content-encoding'), 'br');
+  assert.equal(response.headers.get('cache-control'), 'private, max-age=3600, must-revalidate, no-transform');
   assert.deepEqual(brotliDecompressSync(Buffer.from(await response.arrayBuffer())), WASM);
 });
 

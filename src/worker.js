@@ -109,7 +109,11 @@ export async function handle(request, env, clock = Date.now) {
     'Accept-Ranges': 'bytes',
     ETag: etag,
   });
-  if (file.encoding) headers.set('Content-Encoding', file.encoding);
+  if (file.encoding) {
+    headers.set('Content-Encoding', file.encoding);
+    // Asks Cloudflare's edge not to unpack or re-pack these on the way out.
+    headers.set('Cache-Control', `${headers.get('Cache-Control')}, no-transform`);
+  }
   // "manual" keeps the runtime from compressing bytes that are already compressed.
   const encodeBody = file.encoding ? 'manual' : 'automatic';
 
