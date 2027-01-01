@@ -613,26 +613,21 @@ export const STEP_RUNTIME = String.raw`
     }, Math.max(60000, readyAfterMs));
   }
 
-  // The browser drains promises between native event listeners. Run a frame
-  // callback in the first listener and resume in the second, so its picture is
-  // captured in the same task even when the game chains many awaits.
-  var checkpoints = new MessageChannel();
-  var pendingCheckpoints = [];
-  checkpoints.port1.onmessage = function () {
-    var job = pendingCheckpoints[0];
-    if (job.callback) {
-      var callback = job.callback;
-      try { callback(job.stamp); } catch (error) { reportErrorAsync(error); }
-    }
-  };
-  checkpoints.port1.addEventListener('message', function () {
-    pendingCheckpoints.shift().resolve();
-  });
-
-  function microtaskCheckpoint(callback, stamp) {
+  // A native message listener returns to the browser for a full microtask
+  // checkpoint. Listeners on the same message still run in a single task.
+  function runInOneTask(callbacks) {
     return new Promise(function (resolve) {
-      pendingCheckpoints.push({ callback: callback, stamp: stamp, resolve: resolve });
-      checkpoints.port2.postMessage(null);
+      var channel = new MessageChannel();
+      callbacks.forEach(function (callback) {
+        channel.port1.addEventListener('message', callback);
+      });
+      channel.port1.addEventListener('message', function () {
+        channel.port1.close();
+        channel.port2.close();
+        resolve();
+      });
+      channel.port1.start();
+      channel.port2.postMessage(null);
     });
   }
 
@@ -736,7 +731,7 @@ export const STEP_RUNTIME = String.raw`
       if (timer.kind === 'timeout') timers.delete(bestId);
       else timer.due += timer.delay;
       try { timer.callback.apply(window, timer.args); } catch (error) { reportErrorAsync(error); }
-      await microtaskCheckpoint();
+      await runInOneTask([]);
     }
   }
 
@@ -1227,17 +1222,16 @@ export const STEP_RUNTIME = String.raw`
     return prepared;
   }
 
-  async function runStepFrame(stamp) {
-    var entries = [];
-    pendingRaf.forEach(function (callback, id) { entries.push([id, callback]); });
-    for (var i = 0; i < entries.length; i += 1) {
-      var id = entries[i][0];
-      var callback = entries[i][1];
-      if (!pendingRaf.has(id)) continue;
-      pendingRaf.delete(id);
-      await microtaskCheckpoint(callback, stamp);
-    }
-    captureFrameSnapshot();
+  function runStepFrame(stamp) {
+    var callbacks = [];
+    pendingRaf.forEach(function (callback, id) {
+      callbacks.push(function () {
+        if (!pendingRaf.delete(id)) return;
+        try { callback(stamp); } catch (error) { reportErrorAsync(error); }
+      });
+    });
+    callbacks.push(captureFrameSnapshot);
+    return runInOneTask(callbacks);
   }
 
   async function runAction(plan) {
@@ -1262,7 +1256,7 @@ export const STEP_RUNTIME = String.raw`
     }
     virtualPerf = frozenBasePerf + (stepCount * 1000) / 60;
     for (var s = 0; s < prepared.length; s += 1) startPart(prepared[s], 0);
-    await microtaskCheckpoint();
+    await runInOneTask([]);
     for (var k = 1; k <= totalSteps; k += 1) {
       stepCount += 1;
       virtualPerf = frozenBasePerf + (stepCount * 1000) / 60;
@@ -1270,7 +1264,7 @@ export const STEP_RUNTIME = String.raw`
       for (var m = 0; m < prepared.length; m += 1) {
         if (k <= prepared[m].steps) movePart(prepared[m], k);
       }
-      await microtaskCheckpoint();
+      await runInOneTask([]);
       if (lost) break;
       var eligibleBelow = nextTimerId;
       await fireTimersUpTo(target, eligibleBelow);
@@ -1280,7 +1274,7 @@ export const STEP_RUNTIME = String.raw`
       for (var e = 0; e < prepared.length; e += 1) {
         if (k === prepared[e].steps) endPart(prepared[e]);
       }
-      await microtaskCheckpoint();
+      await runInOneTask([]);
       if (lost) break;
     }
     checkShownOrLost();

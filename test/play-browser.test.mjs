@@ -1006,6 +1006,43 @@ for (const words of [
   });
 }
 
+test('one step drains promises between frame callbacks and captures before posted tasks', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('frame-order', { readyAfterMs: 100, drawOnce: true });
+  await readyPanel(folder.panelUrl);
+  await inFrame(`(() => {
+    const canvas = w.document.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const channel = new w.MessageChannel();
+    w.order = [];
+    channel.port1.onmessage = () => {
+      w.order.push('task');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+    w.requestAnimationFrame(async () => {
+      channel.port2.postMessage(null);
+      for (let i = 0; i < 1000; i++) await Promise.resolve();
+      w.order.push('promise');
+    });
+    w.requestAnimationFrame(async () => {
+      w.order.push('second');
+      await Promise.resolve();
+      ctx.fillStyle = 'lime';
+      ctx.fillRect(0, 0, 20, 20);
+    });
+  })()`);
+  const action = await send('wait 0.016s');
+  await waitInPage("document.querySelector('iframe').contentWindow.order.includes('task')");
+  assert.deepEqual(await inFrame('w.order'), ['promise', 'second', 'task']);
+  assert.ok(action.ok, action.error);
+  assert.deepEqual(await cdp.evaluate(`(async () => {
+    const img = document.querySelector('#frame-after img');
+    await img.decode();
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return Array.from(ctx.getImageData(1, 1, 1, 1).data);
+  })()`), [0, 255, 0, 255]);
+});
+
 test('a deep promise loop runs once per step', { skip: SKIP }, async () => {
   const folder = await uploadPlayFolder('deep-loop', { readyAfterMs: 100 });
   await readyPanel(folder.panelUrl);
