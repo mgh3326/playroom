@@ -518,8 +518,6 @@ const PANEL_SCRIPT = String.raw`
       span.textContent = String(value);
       marks.appendChild(span);
     });
-    if (axis === 'x') marks.style.width = length + 'px';
-    else marks.style.height = length + 'px';
     if (side === 'top') marks.setAttribute('aria-label', '가로 좌표 ' + values.join(', ') + '픽셀');
     else if (side === 'left') marks.setAttribute('aria-label', '세로 좌표 ' + values.join(', ') + '픽셀');
     else marks.setAttribute('aria-hidden', 'true');
@@ -532,8 +530,6 @@ const PANEL_SCRIPT = String.raw`
     container.innerHTML = '';
     var framed = document.createElement('div');
     framed.className = 'framed';
-    framed.style.setProperty('--img-w', w + 'px');
-    framed.style.setProperty('--img-h', h + 'px');
     framed.appendChild(makeMarks('x', 'top', w));
     framed.appendChild(makeMarks('y', 'left', h));
     var img = document.createElement('img');
@@ -967,10 +963,10 @@ form { display: flex; gap: 4px; align-items: center; margin: 4px 0; }
 form label { flex: 0 0 auto; }
 #action-input { flex: 1 1 auto; min-width: 0; padding: 4px; }
 #error { min-height: 1.4em; margin: 4px 0; color: #9b0000; }
-.shots { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; }
-.shot { margin: 0; flex: 0 0 auto; }
+.shots { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-bottom: 4px; }
+.shot { margin: 0; }
 .shot figcaption { font-size: 12px; margin-bottom: 2px; }
-.framed { display: grid; grid-template-columns: 14px var(--img-w) 14px; grid-template-rows: 13px var(--img-h) 13px; }
+.framed { display: grid; grid-template-columns: 14px minmax(0, 1fr) 14px; grid-template-rows: 13px auto 13px; }
 .framed .marks { display: flex; justify-content: space-between; font-size: 8px; line-height: 1; color: #444; user-select: none; }
 .framed .marks.x { grid-column: 2; }
 .framed .marks.x.top { grid-row: 1; align-items: flex-end; }
@@ -978,7 +974,7 @@ form label { flex: 0 0 auto; }
 .framed .marks.y { flex-direction: column; width: 14px; }
 .framed .marks.y.left { grid-column: 1; grid-row: 2; align-items: flex-end; }
 .framed .marks.y.right { grid-column: 3; grid-row: 2; align-items: flex-start; }
-.framed .shot-img { grid-column: 2; grid-row: 2; display: block; width: var(--img-w); height: var(--img-h); image-rendering: pixelated; }
+.framed .shot-img { grid-column: 2; grid-row: 2; display: block; width: 100%; height: auto; image-rendering: pixelated; }
 #same { margin: 4px 0; font-weight: 700; }
 #visible-text { white-space: pre-wrap; margin: 0; min-height: 1.4em; }
 #history { list-style: none; padding: 0; margin: 0; }

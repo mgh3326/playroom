@@ -748,13 +748,34 @@ for (const configured of [true, false]) {
         return {
           panel: panel.width,
           clear: panel.top >= game.bottom || panel.left >= game.right,
-          pictures: shots.map(img => [img.naturalWidth, img.naturalHeight, img.width, img.height])
+          pictures: shots.map(img => {
+            const frame = img.closest('.framed');
+            const box = img.getBoundingClientRect();
+            const edges = [...frame.querySelectorAll('.marks')];
+            return {
+              original: [img.naturalWidth, img.naturalHeight],
+              scaled: [box.width, box.height],
+              inside: [img, ...frame.querySelectorAll('.marks span')].every(element => {
+                const rect = element.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0 && rect.left >= panel.left && rect.right <= panel.right;
+              }),
+              marks: edges.map(edge => [...edge.children].map(mark => Number(mark.textContent)))
+            };
+          })
         };
       })()`);
-      assert.deepEqual(layout, {
-        panel: 390, clear: true,
-        pictures: [[width, height, width, height], [width, height, width, height]],
-      });
+      assert.equal(layout.panel, 390);
+      assert.ok(layout.clear);
+      assert.equal(layout.pictures.length, 2);
+      const marks = length => [0, Math.round(length / 4), length / 2, Math.round(3 * length / 4), length];
+      for (const picture of layout.pictures) {
+        assert.deepEqual(picture.original, [width, height]);
+        assert.ok(picture.inside, JSON.stringify(picture));
+        const [shownWidth, shownHeight] = picture.scaled;
+        assert.equal(shownWidth, 390 - 2 * 8 - 2 * 14); // panel padding and side marks
+        assert.ok(Math.abs(shownHeight - shownWidth * height / width) < 1);
+        assert.deepEqual(picture.marks, [marks(width), marks(height), marks(height), marks(width)]);
+      }
     }
     async function choose(size) {
       await cdp.evaluate(`document.querySelector('button[data-size="${size}"]').click()`);

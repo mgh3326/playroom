@@ -134,11 +134,12 @@ Uploading a folder with a top-level `~play` or `~step` is refused. The ordinary
 
 ### Clock and input
 
-Loading runs in real time. The clock stops when someone presses **멈추고 시작**,
-or after `readyAfterMs` from `playroom-play.json` (3000 ms when the file is
-absent) has passed since the first frame was drawn. For a page that draws without
-`requestAnimationFrame`, polling starts the countdown when the canvas first shows
-a non-flat picture, with a 60 s fallback from load for a page that never draws one.
+While **게임을 불러오는 중** shows elapsed seconds, the clock runs in real time
+and checks the largest visible canvas up to four times a second for a picture
+with more than one colour. The first such picture starts the `readyAfterMs`
+countdown (default 3000 ms), and early actions wait for the clock to stop
+when it expires, 60 seconds after load if the canvas stays flat, or immediately
+when you press **멈추고 시작**.
 After that, time moves only in steps of 1/60 second. In each step the timers due at
 that time run first, then the frame; `requestAnimationFrame` timestamps,
 `performance.now`, `Date.now()` and `new Date()` all use the same game clock.
@@ -179,9 +180,9 @@ and a wheel turn and its release must be sent as separate actions.
 
 The actions become ordinary pointer, touch, mouse and key events on the game
 canvas, spread over the steps. No game function is called and no game state is
-read. The picture is a PNG of the canvas at its shown size, taken in the same
-task as the frame it drew. Before and after pictures that are equal are shown
-with **화면이 그대로예요**.
+read. Each step runs all frame callbacks and captures the full-size PNG in
+one browser task, letting promises finish between callbacks and before capture.
+Before and after pictures that are equal are shown with **화면이 그대로예요**.
 
 ### `playroom-play.json`
 
@@ -220,8 +221,8 @@ selected size and grows to fit larger canvases. Either size button restarts the
 game at that size, just like **처음부터**. The 390 px panel sits beside the game
 when there is room and below it otherwise. The panel shows a
 status line (`멈춤 · 게임 시간 12.5초 · 동작 14번`), action buttons, the text box,
-the before and after pictures side by side as ordinary `<img>` elements with
-pixel coordinate marks along all four edges, the visible page text plus an
+the before and after pictures stacked to fit the panel in either orientation
+with original pixel coordinates along all four edges, the visible page text plus an
 optional `window.playroomWords()` return, then the action history newest first
 with a one-line memo for every action. Every control is an ordinary button, text
 input or text with an accessible name. The panel page also answers
