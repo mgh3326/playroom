@@ -63,6 +63,7 @@ const PANEL_SCRIPT = String.raw`
     gameSize: { width: 0, height: 0 },
     frozen: false,
     manuallyFrozen: false,
+    loadingSince: Date.now(),
     loaded: false,
     frameHello: false,
     webglMissing: false,
@@ -223,6 +224,8 @@ const PANEL_SCRIPT = String.raw`
   }
 
   function validatePoints(parts, size) {
+    // A manual stop can pause the very timer that creates the canvas.
+    if (parts.every(function (part) { return part.kind === 'wait'; })) return;
     if (!size || !size.width || !size.height) throw new Error('그림 크기를 아직 알 수 없어요.');
     function check(x, y) {
       if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > size.width || y > size.height) {
@@ -269,7 +272,10 @@ const PANEL_SCRIPT = String.raw`
   }
 
   function isReady(manual) {
-    return state.frameHello && (state.loaded || state.manuallyFrozen || (manual && state.canvasSize.width > 0));
+    if (!state.frameHello) return false;
+    // The freeze reply carries the current canvas size, even before load.
+    if (manual) return true;
+    return state.frozen && (state.loaded || state.manuallyFrozen);
   }
 
   function settleReady() {
@@ -280,6 +286,8 @@ const PANEL_SCRIPT = String.raw`
         waiter.reject(new Error('처음부터 다시 시작했어요.'));
       } else if (state.webglMissing) {
         waiter.reject(new Error(WEBGL_MISSING));
+      } else if (state.lost) {
+        waiter.reject(new Error('화면이 사라짐'));
       } else if (isReady(waiter.manual)) {
         waiter.resolve();
       } else {
@@ -332,6 +340,7 @@ const PANEL_SCRIPT = String.raw`
       wallSeconds: typeof message.wallSeconds === 'number' ? message.wallSeconds : 0
     };
     state.frozen = true;
+    settleReady();
     pendingReplies.forEach(function (entry, id) {
       if (entry.type === 'action') return;
       window.clearTimeout(entry.timer);
@@ -380,15 +389,13 @@ const PANEL_SCRIPT = String.raw`
     renderAll();
   }
 
-  function freezeFrame(manual) {
-    return ensureReady(manual).then(function () {
+  function freezeFrame() {
+    return ensureReady(true).then(function () {
       if (state.frozen && state.lastPng) return null;
       return requestFrame('freeze').then(applyFrozenResult);
     }).then(function () {
-      if (manual) {
-        state.manuallyFrozen = true;
-        settleReady();
-      }
+      state.manuallyFrozen = true;
+      settleReady();
     });
   }
 
@@ -429,9 +436,6 @@ const PANEL_SCRIPT = String.raw`
     return ensureReady().then(function () {
       assertGeneration(generation);
       validatePoints(parsed.parts, state.canvasSize);
-      return state.frozen ? null : freezeFrame();
-    }).then(function () {
-      assertGeneration(generation);
       if (state.lost) throw new Error('화면이 사라짐');
       if (state.webglMissing) throw new Error(WEBGL_MISSING);
       var number = state.actions.length + 1;
@@ -517,8 +521,6 @@ const PANEL_SCRIPT = String.raw`
       span.textContent = String(value);
       marks.appendChild(span);
     });
-    if (axis === 'x') marks.style.width = length + 'px';
-    else marks.style.height = length + 'px';
     if (side === 'top') marks.setAttribute('aria-label', '가로 좌표 ' + values.join(', ') + '픽셀');
     else if (side === 'left') marks.setAttribute('aria-label', '세로 좌표 ' + values.join(', ') + '픽셀');
     else marks.setAttribute('aria-hidden', 'true');
@@ -531,8 +533,6 @@ const PANEL_SCRIPT = String.raw`
     container.innerHTML = '';
     var framed = document.createElement('div');
     framed.className = 'framed';
-    framed.style.setProperty('--img-w', w + 'px');
-    framed.style.setProperty('--img-h', h + 'px');
     framed.appendChild(makeMarks('x', 'top', w));
     framed.appendChild(makeMarks('y', 'left', h));
     var img = document.createElement('img');
@@ -560,7 +560,11 @@ const PANEL_SCRIPT = String.raw`
       statusEl.textContent = 'WebGL을 쓸 수 없어요';
       return;
     }
-    statusEl.textContent = (state.frozen ? '멈춤' : '실행 중') + ' · 게임 시간 ' + secondsText(state.gameSeconds) + '초 · 동작 ' + state.actions.length + '번';
+    if (!state.frozen) {
+      statusEl.textContent = '게임을 불러오는 중 · ' + Math.floor((Date.now() - state.loadingSince) / 1000) + '초';
+      return;
+    }
+    statusEl.textContent = '멈춤 · 게임 시간 ' + secondsText(state.gameSeconds) + '초 · 동작 ' + state.actions.length + '번';
   }
 
   function renderButtons() {
@@ -801,7 +805,13 @@ const PANEL_SCRIPT = String.raw`
     return url.href;
   }
 
+  var loadingTimer;
   function loadGame() {
+    window.clearInterval(loadingTimer);
+    loadingTimer = window.setInterval(function () {
+      if (state.frozen || state.webglMissing || state.lost) window.clearInterval(loadingTimer);
+      else updateStatus();
+    }, 1000);
     applyIframeSize();
     sizeButtons.forEach(function (button) {
       button.setAttribute('aria-pressed', String(button.dataset.size === viewport));
@@ -832,6 +842,7 @@ const PANEL_SCRIPT = String.raw`
     state.gameSize = { width: 0, height: 0 };
     state.frozen = false;
     state.manuallyFrozen = false;
+    state.loadingSince = Date.now();
     state.loaded = false;
     state.frameHello = false;
     state.webglMissing = false;
@@ -897,7 +908,7 @@ const PANEL_SCRIPT = String.raw`
 
   freezeButton.addEventListener('click', function () {
     clearError();
-    freezeFrame(true).catch(function (error) {
+    freezeFrame().catch(function (error) {
       if (error && error.message) showError(error.message);
     });
   });
@@ -955,10 +966,10 @@ form { display: flex; gap: 4px; align-items: center; margin: 4px 0; }
 form label { flex: 0 0 auto; }
 #action-input { flex: 1 1 auto; min-width: 0; padding: 4px; }
 #error { min-height: 1.4em; margin: 4px 0; color: #9b0000; }
-.shots { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; }
-.shot { margin: 0; flex: 0 0 auto; }
+.shots { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-bottom: 4px; }
+.shot { margin: 0; }
 .shot figcaption { font-size: 12px; margin-bottom: 2px; }
-.framed { display: grid; grid-template-columns: 14px var(--img-w) 14px; grid-template-rows: 13px var(--img-h) 13px; }
+.framed { display: grid; grid-template-columns: 14px minmax(0, 1fr) 14px; grid-template-rows: 13px auto 13px; }
 .framed .marks { display: flex; justify-content: space-between; font-size: 8px; line-height: 1; color: #444; user-select: none; }
 .framed .marks.x { grid-column: 2; }
 .framed .marks.x.top { grid-row: 1; align-items: flex-end; }
@@ -966,7 +977,7 @@ form label { flex: 0 0 auto; }
 .framed .marks.y { flex-direction: column; width: 14px; }
 .framed .marks.y.left { grid-column: 1; grid-row: 2; align-items: flex-end; }
 .framed .marks.y.right { grid-column: 3; grid-row: 2; align-items: flex-start; }
-.framed .shot-img { grid-column: 2; grid-row: 2; display: block; width: var(--img-w); height: var(--img-h); image-rendering: pixelated; }
+.framed .shot-img { grid-column: 2; grid-row: 2; display: block; width: 100%; height: auto; image-rendering: pixelated; }
 #same { margin: 4px 0; font-weight: 700; }
 #visible-text { white-space: pre-wrap; margin: 0; min-height: 1.4em; }
 #history { list-style: none; padding: 0; margin: 0; }
@@ -1007,7 +1018,7 @@ export function renderPlayPage({ meta, config, configError = null }) {
 <body>
 <div id="game-wrap"><iframe id="game" title="게임 화면" scrolling="no"></iframe></div>
 <section id="panel" aria-label="단계 조작 패널">
-<p id="status" role="status" aria-live="polite">실행 중 · 게임 시간 0.0초 · 동작 0번</p>
+<p id="status" role="status" aria-live="polite">게임을 불러오는 중 · 0초</p>
 <p id="loss-info" hidden></p>
 <div class="toolbar">
 <button id="freeze" type="button">멈추고 시작</button>

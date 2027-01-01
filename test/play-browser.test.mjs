@@ -332,7 +332,7 @@ test('the clock waits, steps exactly, and sends two fingers then leaves one down
 test('the stop button stops a running clock', { skip: SKIP }, async () => {
   const folder = await uploadPlayFolder('manual', { readyAfterMs: 60000 });
   await cdp.navigate(folder.panelUrl);
-  await waitInPage(`Boolean(document.querySelector('iframe') && document.querySelector('iframe').contentWindow && document.querySelector('iframe').contentWindow.__playTest && document.getElementById('status').textContent.startsWith('실행 중'))`);
+  await waitInPage(`Boolean(document.querySelector('iframe') && document.querySelector('iframe').contentWindow && document.querySelector('iframe').contentWindow.__playTest && document.getElementById('status').textContent.startsWith('게임을 불러오는 중'))`);
   await cdp.evaluate(`document.getElementById('freeze').click()`);
   await waitInPage(`document.getElementById('status').textContent.startsWith('멈춤')`);
   const before = await frameState();
@@ -748,13 +748,34 @@ for (const configured of [true, false]) {
         return {
           panel: panel.width,
           clear: panel.top >= game.bottom || panel.left >= game.right,
-          pictures: shots.map(img => [img.naturalWidth, img.naturalHeight, img.width, img.height])
+          pictures: shots.map(img => {
+            const frame = img.closest('.framed');
+            const box = img.getBoundingClientRect();
+            const edges = [...frame.querySelectorAll('.marks')];
+            return {
+              original: [img.naturalWidth, img.naturalHeight],
+              scaled: [box.width, box.height],
+              inside: [img, ...frame.querySelectorAll('.marks span')].every(element => {
+                const rect = element.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0 && rect.left >= panel.left && rect.right <= panel.right;
+              }),
+              marks: edges.map(edge => [...edge.children].map(mark => Number(mark.textContent)))
+            };
+          })
         };
       })()`);
-      assert.deepEqual(layout, {
-        panel: 390, clear: true,
-        pictures: [[width, height, width, height], [width, height, width, height]],
-      });
+      assert.equal(layout.panel, 390);
+      assert.ok(layout.clear);
+      assert.equal(layout.pictures.length, 2);
+      const marks = length => [0, Math.round(length / 4), length / 2, Math.round(3 * length / 4), length];
+      for (const picture of layout.pictures) {
+        assert.deepEqual(picture.original, [width, height]);
+        assert.ok(picture.inside, JSON.stringify(picture));
+        const [shownWidth, shownHeight] = picture.scaled;
+        assert.equal(shownWidth, 390 - 2 * 8 - 2 * 14); // panel padding and side marks
+        assert.ok(Math.abs(shownHeight - shownWidth * height / width) < 1);
+        assert.deepEqual(picture.marks, [marks(width), marks(height), marks(height), marks(width)]);
+      }
     }
     async function choose(size) {
       await cdp.evaluate(`document.querySelector('button[data-size="${size}"]').click()`);
@@ -865,6 +886,81 @@ test('cancelling pointerdown suppresses mouse events but still sends click', { s
   assert.equal(after.mouseDowns, before.mouseDowns);
   assert.equal(after.mouseUps, before.mouseUps);
   assert.equal(after.clicks - before.clicks, 1);
+});
+
+async function openAnimatedLoader() {
+  const folder = await uploadPlayFolder('animated', { readyAfterMs: 1000 });
+  bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>
+    <style>body { margin: 0 }</style>
+    <div>Loading</div>
+    <canvas width="40" height="20"></canvas>
+    <canvas hidden width="600" height="300"></canvas>
+    <canvas width="300" height="150"></canvas>
+    <script>
+      const bar = document.querySelector('div');
+      const [small, hidden, game] = document.querySelectorAll('canvas');
+      small.getContext('2d').fillRect(0, 0, 5, 5);
+      hidden.getContext('2d').fillRect(0, 0, 5, 5);
+      const gl = game.getContext('webgl');
+      window.samples = [];
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+        if (source === game) window.samples.push(performance.now());
+        return draw.call(this, source, ...args);
+      };
+      window.framesSeen = 0;
+      window.onload = () => {
+        window.started = performance.now();
+        requestAnimationFrame(function animate(now) {
+          window.framesSeen++;
+          bar.style.width = (now - started) / 80 + '%';
+          if (now - started < 8000) {
+            requestAnimationFrame(animate);
+            return;
+          }
+          bar.remove();
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(10, 10, 20, 20);
+          gl.clearColor(0, 1, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          game.addEventListener('pointerdown', () => {
+            window.pressedAt = performance.now() - started;
+            gl.clearColor(1, 0, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+          });
+        });
+      };
+    </script>`);
+  await cdp.navigate(folder.panelUrl);
+  await waitInPage("document.querySelector('iframe').contentWindow.framesSeen > 0");
+}
+
+test('an action at one second waits for the WebGL picture and the countdown', { skip: SKIP }, async () => {
+  await openAnimatedLoader();
+  await waitInPage(`(() => {
+    const w = document.querySelector('iframe').contentWindow;
+    return w.performance.now() - w.started >= 1000;
+  })()`);
+  const status = await cdp.evaluate("document.getElementById('status').textContent");
+  const action = await send('press 20,20 0.016s');
+  const elapsed = await inFrame('w.performance.now() - w.started');
+  assert.ok(elapsed >= 9000 && elapsed <= 11000, `stopped at ${elapsed} ms`);
+  assert.match(status, /^게임을 불러오는 중 · [1-9]\d*.*초/);
+  assert.ok(action.ok, action.error);
+  assert.ok(await inFrame('w.pressedAt >= 9000 && w.pressedAt <= 11000'));
+  assert.match(action.line, /바뀜/);
+  const samples = await inFrame('w.samples.filter(time => time >= w.started && time - w.started < 8000)');
+  assert.ok(samples.length > 0 && samples.length <= 32, `sampled ${samples.length} times`);
+});
+
+test('manual freeze stops the animated loader immediately', { skip: SKIP }, async () => {
+  await openAnimatedLoader();
+  await cdp.evaluate("document.getElementById('freeze').click()");
+  await waitInPage("document.getElementById('status').textContent.startsWith('멈춤')", 1000);
+  const frames = await inFrame('w.framesSeen');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(await inFrame('w.framesSeen'), frames);
+  assert.equal(await inFrame('w.document.querySelector("div").textContent'), 'Loading');
 });
 
 test('a slow loading game is not frozen before its first frame', { skip: SKIP }, async () => {
@@ -1006,6 +1102,43 @@ for (const words of [
   });
 }
 
+test('one step drains promises between frame callbacks and captures before posted tasks', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('frame-order', { readyAfterMs: 100, drawOnce: true });
+  await readyPanel(folder.panelUrl);
+  await inFrame(`(() => {
+    const canvas = w.document.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const channel = new w.MessageChannel();
+    w.order = [];
+    channel.port1.onmessage = () => {
+      w.order.push('task');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+    w.requestAnimationFrame(async () => {
+      channel.port2.postMessage(null);
+      for (let i = 0; i < 1000; i++) await Promise.resolve();
+      w.order.push('promise');
+    });
+    w.requestAnimationFrame(async () => {
+      w.order.push('second');
+      await Promise.resolve();
+      ctx.fillStyle = 'lime';
+      ctx.fillRect(0, 0, 20, 20);
+    });
+  })()`);
+  const action = await send('wait 0.016s');
+  await waitInPage("document.querySelector('iframe').contentWindow.order.includes('task')");
+  assert.deepEqual(await inFrame('w.order'), ['promise', 'second', 'task']);
+  assert.ok(action.ok, action.error);
+  assert.deepEqual(await cdp.evaluate(`(async () => {
+    const img = document.querySelector('#frame-after img');
+    await img.decode();
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return Array.from(ctx.getImageData(1, 1, 1, 1).data);
+  })()`), [0, 255, 0, 255]);
+});
+
 test('a deep promise loop runs once per step', { skip: SKIP }, async () => {
   const folder = await uploadPlayFolder('deep-loop', { readyAfterMs: 100 });
   await readyPanel(folder.panelUrl);
@@ -1069,6 +1202,75 @@ test('closed Chrome connections reject commands', { skip: SKIP, timeout: 5000 },
   await assert.rejects(browser.cdp.send('Page.enable'), /closed/i);
 });
 
+test('manual freeze before canvas creation allows waiting for the canvas and then pressing it', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('delayed-canvas', { readyAfterMs: 1000 });
+  const gate = Promise.withResolvers();
+  blockedImage = gate.promise;
+  bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>
+    <img src="/pending-image">
+    <script>
+      document.addEventListener('DOMContentLoaded', () => {
+        setTimeout(() => {
+          const canvas = document.body.appendChild(document.createElement('canvas'));
+          canvas.getContext('2d').fillRect(0, 0, 20, 20);
+          canvas.addEventListener('pointerdown', () => window.pressed = true);
+        }, 1000);
+      });
+    </script>`);
+  try {
+    await cdp.send('Page.navigate', { url: folder.panelUrl });
+    await waitInPage("document.querySelector('iframe').contentDocument.readyState === 'interactive'");
+    await cdp.evaluate("document.getElementById('freeze').click()");
+    await waitInPage("document.getElementById('status').textContent.startsWith('멈춤')", 1000);
+    assert.equal(await inFrame("w.document.querySelector('canvas') === null"), true);
+    const mixed = await send('wait 1s + press 10,10 0.016s');
+    assert.equal(mixed.ok, false);
+    assert.match(mixed.error, /그림 크기/);
+    const wait = await send('wait 1s');
+    assert.ok(wait.ok, wait.error);
+    assert.equal(await inFrame("w.document.readyState"), 'interactive');
+    assert.equal(await inFrame("w.document.querySelector('canvas').width"), 300);
+    const press = await send('press 10,10 0.016s');
+    assert.ok(press.ok, press.error);
+    assert.equal(await inFrame('w.pressed'), true);
+  } finally {
+    gate.resolve();
+  }
+});
+
+test('manual freeze stops a blank canvas created after DOMContentLoaded while load is blocked', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('late-canvas', { readyAfterMs: 1000 });
+  const gate = Promise.withResolvers();
+  blockedImage = gate.promise;
+  bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>
+    <img src="/pending-image"><div>Loading</div>
+    <script>
+      document.addEventListener('DOMContentLoaded', () => {
+        requestAnimationFrame(() => {
+          const canvas = document.body.appendChild(document.createElement('canvas'));
+          canvas.getContext('webgl');
+          window.ticks = 0;
+          requestAnimationFrame(function animate() {
+            document.querySelector('div').textContent = String(++window.ticks);
+            requestAnimationFrame(animate);
+          });
+        });
+      });
+    </script>`);
+  try {
+    await cdp.send('Page.navigate', { url: folder.panelUrl });
+    await waitInPage("document.querySelector('iframe').contentWindow.ticks >= 3");
+    await cdp.evaluate("document.getElementById('freeze').click()");
+    await waitInPage("document.getElementById('status').textContent.startsWith('멈춤')", 1000);
+    const ticks = await inFrame('w.ticks');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(await inFrame('w.ticks'), ticks);
+    assert.equal(await inFrame('w.document.readyState'), 'interactive');
+  } finally {
+    gate.resolve();
+  }
+});
+
 for (const [mode, name] of [
   ['load', 'early input sees the canvas and listeners installed on load'],
   ['manual', 'manual freeze releases a waiting action without load'],
@@ -1077,7 +1279,7 @@ for (const [mode, name] of [
   test(name, { skip: SKIP }, async () => {
     const manual = mode === 'manual';
     const automatic = mode === 'automatic';
-    const folder = await uploadPlayFolder('loading', { readyAfterMs: automatic ? 0 : 60000 });
+    const folder = await uploadPlayFolder('loading', { readyAfterMs: manual ? 60000 : 0 });
     const gate = Promise.withResolvers();
     blockedImage = gate.promise;
     bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>
