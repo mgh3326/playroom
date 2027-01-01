@@ -44,68 +44,73 @@ export async function launchChrome({ width = 390, height = 844, extraArgs = [] }
     'about:blank',
     ...extraArgs,
   ];
-  const child = spawn(executable, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  let stderr = '';
-  let browserWs = null;
-  const started = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Chrome did not start: ${stderr.slice(-800)}`)), 30000);
-    child.once('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
-      const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
-      if (match && !browserWs) {
-        browserWs = match[1];
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-    child.once('exit', (code) => {
-      if (!browserWs) {
-        clearTimeout(timer);
-        reject(new Error(`Chrome exited (${code}): ${stderr.slice(-800)}`));
-      }
-    });
-  });
-  await started;
-  const browserUrl = new URL(browserWs);
-  let target = null;
-  for (let tries = 0; tries < 50 && !target; tries += 1) {
-    const list = await fetch(`http://${browserUrl.host}/json/list`).then((response) => response.json());
-    target = list.find((entry) => entry.type === 'page' && entry.webSocketDebuggerUrl);
-    if (!target) await sleep(100);
-  }
-  if (!target) {
-    child.kill('SIGTERM');
-    throw new Error('Chrome did not list a page target');
-  }
-  const cdp = await connect(target.webSocketDebuggerUrl);
-  await cdp.send('Page.enable');
-  await cdp.send('Runtime.enable');
-  await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width,
-    height,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
+  let child;
+  let exited;
+  let cdp;
 
-  async function close() {
-    try { cdp.close(); } catch {}
-    try {
+  async function stop() {
+    cdp?.close();
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM');
-      await Promise.race([
-        new Promise((resolve) => child.once('exit', resolve)),
-        sleep(2000).then(() => {
-          try { child.kill('SIGKILL'); } catch {}
-        }),
-      ]);
-    } catch {}
-    await rm(profile, { recursive: true, force: true }).catch(() => {});
+      const timer = setTimeout(() => child.kill('SIGKILL'), 2000);
+      await exited;
+      clearTimeout(timer);
+    }
+    await rm(profile, { recursive: true, force: true, maxRetries: 3 });
   }
 
-  return { cdp, child, profile, close, browserPort: Number(browserUrl.port) };
+  try {
+    child = spawn(executable, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    exited = new Promise((resolve) => child.once('close', resolve));
+    let stderr = '';
+    let browserWs = null;
+    const started = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Chrome did not start: ${stderr.slice(-800)}`)), 30000);
+      child.once('error', (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString();
+        const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
+        if (match && !browserWs) {
+          browserWs = match[1];
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      child.once('exit', (code) => {
+        if (!browserWs) {
+          clearTimeout(timer);
+          reject(new Error(`Chrome exited (${code}): ${stderr.slice(-800)}`));
+        }
+      });
+    });
+    await started;
+    const browserUrl = new URL(browserWs);
+    let target = null;
+    for (let tries = 0; tries < 50 && !target; tries += 1) {
+      const list = await fetch(`http://${browserUrl.host}/json/list`).then((response) => response.json());
+      target = list.find((entry) => entry.type === 'page' && entry.webSocketDebuggerUrl);
+      if (!target) await sleep(100);
+    }
+    if (!target) {
+      throw new Error('Chrome did not list a page target');
+    }
+    cdp = await connect(target.webSocketDebuggerUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    return { cdp, child, profile, close: stop, browserPort: Number(browserUrl.port) };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
 }
 
 function connect(wsUrl) {
@@ -117,6 +122,7 @@ function connect(wsUrl) {
     ws.addEventListener('open', () => {
       const cdp = {
         async send(method, params = {}) {
+          if (ws.readyState !== WebSocket.OPEN) throw new Error('CDP connection closed');
           const id = nextId;
           nextId += 1;
           return new Promise((resolveSend, rejectSend) => {
@@ -192,12 +198,14 @@ function connect(wsUrl) {
           }
         }
       });
-      ws.addEventListener('error', (error) => {
-        for (const entry of pending.values()) entry.reject(error);
-        pending.clear();
-      });
       resolve(cdp);
     });
-    ws.addEventListener('error', (error) => reject(error));
+    function fail(error) {
+      reject(error);
+      for (const entry of pending.values()) entry.reject(error);
+      pending.clear();
+    }
+    ws.addEventListener('error', fail);
+    ws.addEventListener('close', () => fail(new Error('CDP connection closed')));
   });
 }

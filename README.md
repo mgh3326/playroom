@@ -160,12 +160,22 @@ seconds and `도` or `deg` for degrees:
 
 `X,Y` are pixels of the picture shown, measured from its top-left corner. Join
 actions with ` + ` to make separate fingers act together, for example
-`가속 0.5초 + 핸들 왼쪽 90도`. An action is at most 10 seconds and five parts.
-A word the page does not know, an over-long action or an out-of-picture coordinate
-does nothing, passes no time, and is refused with the list of words the page
-knows. A wheel turn takes 0.5 seconds unless a duration follows the angle; a
-release takes one step (1/60 second). Each duration is rounded to the nearest
-1/60-second step.
+`가속 0.5초 + 핸들 왼쪽 90도`. An action can have up to five
+parts. Each part can request up to 10 seconds, rounded to the nearest 1/60-second
+step with a minimum of one step.
+
+A press, drag, named hold or key stays down for the requested steps. One more
+step draws its release. For example, `key W 0.5s` takes 30 steps down and one
+step up, or 0.517 seconds in all. A wait or wheel turn takes just its requested
+steps. A turn defaults to 0.5 seconds and leaves the finger down until a wheel
+release, which takes one step. Parts joined with ` + ` start together, so the
+longest part, including its release if needed, sets the action's duration.
+
+The panel refuses the whole action before sending input or advancing time if
+a word is unknown, a limit is exceeded, or a coordinate falls outside the picture.
+That includes the starting point and every step of a wheel turn. An action can
+use each key or wheel only once. For example, `W` and `w` name the same key,
+and a wheel turn and its release must be sent as separate actions.
 
 The actions become ordinary pointer, touch, mouse and key events on the game
 canvas, spread over the steps. No game function is called and no game state is

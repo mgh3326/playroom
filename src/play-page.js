@@ -266,6 +266,10 @@ const PANEL_SCRIPT = String.raw`
     });
   }
 
+  function isReady(manual) {
+    return state.frameHello && (state.loaded || state.frozen || (manual && state.canvasSize.width > 0));
+  }
+
   function settleReady() {
     if (!state.frameHello) return;
     var remaining = [];
@@ -274,7 +278,7 @@ const PANEL_SCRIPT = String.raw`
         waiter.reject(new Error('처음부터 다시 시작했어요.'));
       } else if (state.webglMissing) {
         waiter.reject(new Error(WEBGL_MISSING));
-      } else if (state.loaded || state.canvasSize.width > 0) {
+      } else if (isReady(waiter.manual)) {
         waiter.resolve();
       } else {
         remaining.push(waiter);
@@ -283,11 +287,11 @@ const PANEL_SCRIPT = String.raw`
     readyWaiters = remaining;
   }
 
-  function ensureReady() {
+  function ensureReady(manual) {
     if (state.webglMissing) return Promise.reject(new Error(WEBGL_MISSING));
-    if (state.frameHello && (state.loaded || state.canvasSize.width > 0)) return Promise.resolve();
+    if (isReady(manual)) return Promise.resolve();
     return new Promise(function (resolve, reject) {
-      readyWaiters.push({ resolve: resolve, reject: reject, generation: state.generation });
+      readyWaiters.push({ manual: manual, resolve: resolve, reject: reject, generation: state.generation });
     });
   }
 
@@ -371,11 +375,12 @@ const PANEL_SCRIPT = String.raw`
     if (result.png !== undefined) state.lastPng = result.png;
     if (typeof result.visibleText === 'string') state.currentVisibleText = result.visibleText;
     if (typeof result.gameSeconds === 'number') state.gameSeconds = result.gameSeconds;
+    settleReady();
     renderAll();
   }
 
-  function freezeFrame() {
-    return ensureReady().then(function () {
+  function freezeFrame(manual) {
+    return ensureReady(manual).then(function () {
       if (state.frozen && state.lastPng) return null;
       return requestFrame('freeze').then(applyFrozenResult);
     });
@@ -749,7 +754,7 @@ const PANEL_SCRIPT = String.raw`
     var index = 0;
     copy.actions.forEach(function (action) { action.reduced = false; });
     function step() {
-      if (size(html) <= MAX_RECORD_BYTES || !count) return Promise.resolve(html);
+      if (size(html) <= MAX_RECORD_BYTES) return Promise.resolve(html);
       for (var tries = 0; tries < count; tries += 1) {
         if (index >= count) index = 0;
         var action = copy.actions[index];
@@ -765,7 +770,7 @@ const PANEL_SCRIPT = String.raw`
           return step();
         });
       }
-      return Promise.resolve(html);
+      return Promise.reject(new Error('기록이 20 MB를 넘어서 HTML 파일로 받을 수 없어요.'));
     }
     return step();
   }
@@ -788,6 +793,10 @@ const PANEL_SCRIPT = String.raw`
     var url = new URL('../~step/', window.location.href);
     url.searchParams.set('run', String(state.generation));
     return url.href;
+  }
+
+  function loadGame() {
+    iframe.contentWindow.location.replace(frameUrl());
   }
 
   function restartGame() {
@@ -826,7 +835,7 @@ const PANEL_SCRIPT = String.raw`
     renderAll();
     setDisabled(Boolean(configError));
     renderButtons();
-    iframe.src = frameUrl();
+    loadGame();
     renderAll();
   }
 
@@ -877,7 +886,7 @@ const PANEL_SCRIPT = String.raw`
 
   freezeButton.addEventListener('click', function () {
     clearError();
-    freezeFrame().catch(function (error) {
+    freezeFrame(true).catch(function (error) {
       if (error && error.message) showError(error.message);
     });
   });
@@ -906,7 +915,7 @@ const PANEL_SCRIPT = String.raw`
   iframe.addEventListener('load', function () {
     try { postToFrame({ type: 'stateRequest' }); } catch (error) {}
   });
-  iframe.src = frameUrl();
+  loadGame();
 })();
 `;
 

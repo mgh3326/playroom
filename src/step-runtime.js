@@ -614,7 +614,7 @@ export const STEP_RUNTIME = String.raw`
   }
 
   async function drainMicrotasks() {
-    for (var turn = 0; turn < 6; turn += 1) await Promise.resolve();
+    for (var turn = 0; turn < 200; turn += 1) await Promise.resolve();
   }
 
   function requestAnimationFrameWrapped(callback) {
@@ -1035,9 +1035,8 @@ export const STEP_RUNTIME = String.raw`
     return state;
   }
 
-  function moveWheel(part, angle) {
-    var point = wheelPoint(part.wheel, angle);
-    part.state.angle = angle;
+  function moveWheel(part, point) {
+    part.state.angle = point.angle;
     if (part.finger) dispatchPointerMove(part.finger, point.x, point.y);
   }
 
@@ -1070,7 +1069,7 @@ export const STEP_RUNTIME = String.raw`
       var state = wheelStateFor(part.control, part.wheel);
       part.state = state;
       if (!state.down) {
-        var startPoint = wheelPoint(part.wheel, state.angle);
+        var startPoint = part.path[0];
         var wheelFinger = newFinger(startPoint.x, startPoint.y, part.control);
         state.finger = wheelFinger;
         state.down = true;
@@ -1079,8 +1078,6 @@ export const STEP_RUNTIME = String.raw`
       } else {
         part.finger = state.finger;
       }
-      part.startAngle = state.angle;
-      part.targetAngle = state.angle + part.direction * part.degrees;
       return;
     }
     if (part.kind === 'release') {
@@ -1107,9 +1104,7 @@ export const STEP_RUNTIME = String.raw`
       return;
     }
     if (part.kind === 'wheel') {
-      var share = k / part.steps;
-      var angle = part.startAngle + (part.targetAngle - part.startAngle) * share;
-      moveWheel(part, angle);
+      moveWheel(part, part.path[k]);
     }
   }
 
@@ -1118,18 +1113,10 @@ export const STEP_RUNTIME = String.raw`
       if (part.finger) {
         dispatchPointerUp(part.finger, part.kind === 'drag' ? false : part.click !== false);
         part.finger = null;
-        return true;
       }
-      return false;
+    } else if (part.kind === 'key' && part.canvas) {
+      dispatchKey(part.canvas, 'keyup', part.details);
     }
-    if (part.kind === 'key') {
-      if (part.canvas) dispatchKey(part.canvas, 'keyup', part.details);
-      return true;
-    }
-    if (part.kind === 'wheel') {
-      if (part.state) part.state.angle = part.targetAngle;
-    }
-    return false;
   }
 
   function shownFractionPoint(control, key) {
@@ -1143,6 +1130,12 @@ export const STEP_RUNTIME = String.raw`
 
   function prepareParts(parts) {
     var prepared = [];
+    var claimed = new Set();
+    function claim(input) {
+      if (claimed.has(input)) throw new Error('한 동작에서 같은 키나 핸들을 두 번 쓸 수 없어요.');
+      claimed.add(input);
+    }
+
     var list = Array.isArray(parts) ? parts : [];
     for (var i = 0; i < list.length; i += 1) {
       var part = list[i];
@@ -1162,6 +1155,7 @@ export const STEP_RUNTIME = String.raw`
       } else if (part.kind === 'key') {
         var details = keyDetails(String(part.token));
         if (!details) throw new Error('모르는 키: ' + String(part.token));
+        claim('key:' + (details.code || details.key));
         prepared.push({ kind: 'key', details: details, steps: steps, canvas: null });
       } else if (part.kind === 'wait') {
         prepared.push({ kind: 'wait', steps: steps });
@@ -1179,20 +1173,32 @@ export const STEP_RUNTIME = String.raw`
         var size = canvasShownSize();
         var width = size.width || snapshotWidth;
         var height = size.height || snapshotHeight;
+        claim('wheel:' + part.control);
+        var wheel = {
+          centreX: wheelSpec.centre.x * width,
+          centreY: wheelSpec.centre.y * height,
+          radiusPx: wheelSpec.radius * Math.min(width, height),
+          startAngle: wheelSpec.startAngle
+        };
+        var retained = wheelStates.get(part.control);
+        var start = retained ? retained.angle : wheel.startAngle;
+        var path = [];
+        for (var k = 0; k <= steps; k += 1) {
+          var angle = start + part.direction * part.degrees * (k / steps);
+          var point = wheelPoint(wheel, angle);
+          if (!Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+              point.x < -1e-6 || point.x > width + 1e-6 || point.y < -1e-6 || point.y > height + 1e-6) {
+            throw new Error('그림 밖 좌표예요: ' + width + '×' + height);
+          }
+          path.push({ angle: angle, x: point.x, y: point.y });
+        }
         prepared.push({
-          kind: 'wheel', control: part.control, steps: steps,
-          direction: part.direction, degrees: part.degrees,
-          wheel: {
-            centreX: wheelSpec.centre.x * width,
-            centreY: wheelSpec.centre.y * height,
-            radiusPx: wheelSpec.radius * Math.min(width, height),
-            startAngle: wheelSpec.startAngle
-          },
-          startAngle: wheelSpec.startAngle, targetAngle: wheelSpec.startAngle,
-          state: null, finger: null
+          kind: 'wheel', control: part.control, steps: steps, wheel: wheel,
+          path: path, state: null, finger: null
         });
       } else if (part.kind === 'release') {
         if (!(controls[part.control] && controls[part.control].wheel)) throw new Error('모르는 조작: ' + part.control);
+        claim('wheel:' + part.control);
         prepared.push({ kind: 'release', control: part.control, steps: steps });
       } else {
         throw new Error('모르는 동작');
@@ -1233,7 +1239,9 @@ export const STEP_RUNTIME = String.raw`
     }
     var totalSteps = 0;
     for (var i = 0; i < prepared.length; i += 1) {
-      if (prepared[i].steps > totalSteps) totalSteps = prepared[i].steps;
+      var part = prepared[i];
+      var needsRelease = part.kind === 'pointer' || part.kind === 'drag' || part.kind === 'hold' || part.kind === 'key';
+      totalSteps = Math.max(totalSteps, part.steps + (needsRelease ? 1 : 0));
     }
     virtualPerf = frozenBasePerf + (stepCount * 1000) / 60;
     for (var s = 0; s < prepared.length; s += 1) startPart(prepared[s], 0);
@@ -1252,13 +1260,10 @@ export const STEP_RUNTIME = String.raw`
       if (lost) break;
       await runStepFrame(target);
       if (lost) break;
-      var released = false;
       for (var e = 0; e < prepared.length; e += 1) {
-        if (k === prepared[e].steps && endPart(prepared[e])) released = true;
+        if (k === prepared[e].steps) endPart(prepared[e]);
       }
       await drainMicrotasks();
-      if (lost || !released) continue;
-      if (k === totalSteps) await runStepFrame(target);
       if (lost) break;
     }
     checkShownOrLost();
@@ -1393,8 +1398,11 @@ export const STEP_RUNTIME = String.raw`
   });
   window.addEventListener('load', function () {
     muteAll();
-    postState({ loaded: true });
-    startReadyFallback();
+    // Let the game's load handlers size the canvas and attach input listeners first.
+    realSetTimeout(function () {
+      postState({ loaded: true });
+      startReadyFallback();
+    }, 0);
   });
 
   post({ kind: 'playroom-step', type: 'hello', webgl: !webglMissing, readyAfterMs: readyAfterMs, storagePrefix: STORE_PREFIX });
