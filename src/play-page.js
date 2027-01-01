@@ -224,6 +224,8 @@ const PANEL_SCRIPT = String.raw`
   }
 
   function validatePoints(parts, size) {
+    // A manual stop can pause the very timer that creates the canvas.
+    if (parts.every(function (part) { return part.kind === 'wait'; })) return;
     if (!size || !size.width || !size.height) throw new Error('그림 크기를 아직 알 수 없어요.');
     function check(x, y) {
       if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > size.width || y > size.height) {

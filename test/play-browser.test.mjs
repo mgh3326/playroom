@@ -1202,6 +1202,42 @@ test('closed Chrome connections reject commands', { skip: SKIP, timeout: 5000 },
   await assert.rejects(browser.cdp.send('Page.enable'), /closed/i);
 });
 
+test('manual freeze before canvas creation allows waiting for the canvas and then pressing it', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('delayed-canvas', { readyAfterMs: 1000 });
+  const gate = Promise.withResolvers();
+  blockedImage = gate.promise;
+  bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>
+    <img src="/pending-image">
+    <script>
+      document.addEventListener('DOMContentLoaded', () => {
+        setTimeout(() => {
+          const canvas = document.body.appendChild(document.createElement('canvas'));
+          canvas.getContext('2d').fillRect(0, 0, 20, 20);
+          canvas.addEventListener('pointerdown', () => window.pressed = true);
+        }, 1000);
+      });
+    </script>`);
+  try {
+    await cdp.send('Page.navigate', { url: folder.panelUrl });
+    await waitInPage("document.querySelector('iframe').contentDocument.readyState === 'interactive'");
+    await cdp.evaluate("document.getElementById('freeze').click()");
+    await waitInPage("document.getElementById('status').textContent.startsWith('멈춤')", 1000);
+    assert.equal(await inFrame("w.document.querySelector('canvas') === null"), true);
+    const mixed = await send('wait 1s + press 10,10 0.016s');
+    assert.equal(mixed.ok, false);
+    assert.match(mixed.error, /그림 크기/);
+    const wait = await send('wait 1s');
+    assert.ok(wait.ok, wait.error);
+    assert.equal(await inFrame("w.document.readyState"), 'interactive');
+    assert.equal(await inFrame("w.document.querySelector('canvas').width"), 300);
+    const press = await send('press 10,10 0.016s');
+    assert.ok(press.ok, press.error);
+    assert.equal(await inFrame('w.pressed'), true);
+  } finally {
+    gate.resolve();
+  }
+});
+
 test('manual freeze stops a blank canvas created after DOMContentLoaded while load is blocked', { skip: SKIP }, async () => {
   const folder = await uploadPlayFolder('late-canvas', { readyAfterMs: 1000 });
   const gate = Promise.withResolvers();
