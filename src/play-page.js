@@ -271,7 +271,8 @@ const PANEL_SCRIPT = String.raw`
 
   function isReady(manual) {
     if (!state.frameHello) return false;
-    if (manual) return state.loaded || state.canvasSize.width > 0;
+    // The freeze reply carries the current canvas size, even before load.
+    if (manual) return true;
     return state.frozen && (state.loaded || state.manuallyFrozen);
   }
 

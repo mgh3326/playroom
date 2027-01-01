@@ -1202,6 +1202,39 @@ test('closed Chrome connections reject commands', { skip: SKIP, timeout: 5000 },
   await assert.rejects(browser.cdp.send('Page.enable'), /closed/i);
 });
 
+test('manual freeze stops a blank canvas created after DOMContentLoaded while load is blocked', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('late-canvas', { readyAfterMs: 1000 });
+  const gate = Promise.withResolvers();
+  blockedImage = gate.promise;
+  bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>
+    <img src="/pending-image"><div>Loading</div>
+    <script>
+      document.addEventListener('DOMContentLoaded', () => {
+        requestAnimationFrame(() => {
+          const canvas = document.body.appendChild(document.createElement('canvas'));
+          canvas.getContext('webgl');
+          window.ticks = 0;
+          requestAnimationFrame(function animate() {
+            document.querySelector('div').textContent = String(++window.ticks);
+            requestAnimationFrame(animate);
+          });
+        });
+      });
+    </script>`);
+  try {
+    await cdp.send('Page.navigate', { url: folder.panelUrl });
+    await waitInPage("document.querySelector('iframe').contentWindow.ticks >= 3");
+    await cdp.evaluate("document.getElementById('freeze').click()");
+    await waitInPage("document.getElementById('status').textContent.startsWith('멈춤')", 1000);
+    const ticks = await inFrame('w.ticks');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(await inFrame('w.ticks'), ticks);
+    assert.equal(await inFrame('w.document.readyState'), 'interactive');
+  } finally {
+    gate.resolve();
+  }
+});
+
 for (const [mode, name] of [
   ['load', 'early input sees the canvas and listeners installed on load'],
   ['manual', 'manual freeze releases a waiting action without load'],
