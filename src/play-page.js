@@ -63,6 +63,7 @@ const PANEL_SCRIPT = String.raw`
     gameSize: { width: 0, height: 0 },
     frozen: false,
     manuallyFrozen: false,
+    loadingSince: Date.now(),
     loaded: false,
     frameHello: false,
     webglMissing: false,
@@ -269,7 +270,9 @@ const PANEL_SCRIPT = String.raw`
   }
 
   function isReady(manual) {
-    return state.frameHello && (state.loaded || state.manuallyFrozen || (manual && state.canvasSize.width > 0));
+    if (!state.frameHello) return false;
+    if (manual) return state.loaded || state.canvasSize.width > 0;
+    return state.frozen && (state.loaded || state.manuallyFrozen);
   }
 
   function settleReady() {
@@ -280,6 +283,8 @@ const PANEL_SCRIPT = String.raw`
         waiter.reject(new Error('처음부터 다시 시작했어요.'));
       } else if (state.webglMissing) {
         waiter.reject(new Error(WEBGL_MISSING));
+      } else if (state.lost) {
+        waiter.reject(new Error('화면이 사라짐'));
       } else if (isReady(waiter.manual)) {
         waiter.resolve();
       } else {
@@ -332,6 +337,7 @@ const PANEL_SCRIPT = String.raw`
       wallSeconds: typeof message.wallSeconds === 'number' ? message.wallSeconds : 0
     };
     state.frozen = true;
+    settleReady();
     pendingReplies.forEach(function (entry, id) {
       if (entry.type === 'action') return;
       window.clearTimeout(entry.timer);
@@ -380,15 +386,13 @@ const PANEL_SCRIPT = String.raw`
     renderAll();
   }
 
-  function freezeFrame(manual) {
-    return ensureReady(manual).then(function () {
+  function freezeFrame() {
+    return ensureReady(true).then(function () {
       if (state.frozen && state.lastPng) return null;
       return requestFrame('freeze').then(applyFrozenResult);
     }).then(function () {
-      if (manual) {
-        state.manuallyFrozen = true;
-        settleReady();
-      }
+      state.manuallyFrozen = true;
+      settleReady();
     });
   }
 
@@ -429,9 +433,6 @@ const PANEL_SCRIPT = String.raw`
     return ensureReady().then(function () {
       assertGeneration(generation);
       validatePoints(parsed.parts, state.canvasSize);
-      return state.frozen ? null : freezeFrame();
-    }).then(function () {
-      assertGeneration(generation);
       if (state.lost) throw new Error('화면이 사라짐');
       if (state.webglMissing) throw new Error(WEBGL_MISSING);
       var number = state.actions.length + 1;
@@ -560,7 +561,11 @@ const PANEL_SCRIPT = String.raw`
       statusEl.textContent = 'WebGL을 쓸 수 없어요';
       return;
     }
-    statusEl.textContent = (state.frozen ? '멈춤' : '실행 중') + ' · 게임 시간 ' + secondsText(state.gameSeconds) + '초 · 동작 ' + state.actions.length + '번';
+    if (!state.frozen) {
+      statusEl.textContent = '게임을 불러오는 중 · ' + Math.floor((Date.now() - state.loadingSince) / 1000) + '초';
+      return;
+    }
+    statusEl.textContent = '멈춤 · 게임 시간 ' + secondsText(state.gameSeconds) + '초 · 동작 ' + state.actions.length + '번';
   }
 
   function renderButtons() {
@@ -801,7 +806,13 @@ const PANEL_SCRIPT = String.raw`
     return url.href;
   }
 
+  var loadingTimer;
   function loadGame() {
+    window.clearInterval(loadingTimer);
+    loadingTimer = window.setInterval(function () {
+      if (state.frozen || state.webglMissing || state.lost) window.clearInterval(loadingTimer);
+      else updateStatus();
+    }, 1000);
     applyIframeSize();
     sizeButtons.forEach(function (button) {
       button.setAttribute('aria-pressed', String(button.dataset.size === viewport));
@@ -832,6 +843,7 @@ const PANEL_SCRIPT = String.raw`
     state.gameSize = { width: 0, height: 0 };
     state.frozen = false;
     state.manuallyFrozen = false;
+    state.loadingSince = Date.now();
     state.loaded = false;
     state.frameHello = false;
     state.webglMissing = false;
@@ -897,7 +909,7 @@ const PANEL_SCRIPT = String.raw`
 
   freezeButton.addEventListener('click', function () {
     clearError();
-    freezeFrame(true).catch(function (error) {
+    freezeFrame().catch(function (error) {
       if (error && error.message) showError(error.message);
     });
   });
@@ -1007,7 +1019,7 @@ export function renderPlayPage({ meta, config, configError = null }) {
 <body>
 <div id="game-wrap"><iframe id="game" title="게임 화면" scrolling="no"></iframe></div>
 <section id="panel" aria-label="단계 조작 패널">
-<p id="status" role="status" aria-live="polite">실행 중 · 게임 시간 0.0초 · 동작 0번</p>
+<p id="status" role="status" aria-live="polite">게임을 불러오는 중 · 0초</p>
 <p id="loss-info" hidden></p>
 <div class="toolbar">
 <button id="freeze" type="button">멈추고 시작</button>

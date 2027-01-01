@@ -332,7 +332,7 @@ test('the clock waits, steps exactly, and sends two fingers then leaves one down
 test('the stop button stops a running clock', { skip: SKIP }, async () => {
   const folder = await uploadPlayFolder('manual', { readyAfterMs: 60000 });
   await cdp.navigate(folder.panelUrl);
-  await waitInPage(`Boolean(document.querySelector('iframe') && document.querySelector('iframe').contentWindow && document.querySelector('iframe').contentWindow.__playTest && document.getElementById('status').textContent.startsWith('실행 중'))`);
+  await waitInPage(`Boolean(document.querySelector('iframe') && document.querySelector('iframe').contentWindow && document.querySelector('iframe').contentWindow.__playTest && document.getElementById('status').textContent.startsWith('게임을 불러오는 중'))`);
   await cdp.evaluate(`document.getElementById('freeze').click()`);
   await waitInPage(`document.getElementById('status').textContent.startsWith('멈춤')`);
   const before = await frameState();
@@ -867,6 +867,81 @@ test('cancelling pointerdown suppresses mouse events but still sends click', { s
   assert.equal(after.clicks - before.clicks, 1);
 });
 
+async function openAnimatedLoader() {
+  const folder = await uploadPlayFolder('animated', { readyAfterMs: 1000 });
+  bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>
+    <style>body { margin: 0 }</style>
+    <div>Loading</div>
+    <canvas width="40" height="20"></canvas>
+    <canvas hidden width="600" height="300"></canvas>
+    <canvas width="300" height="150"></canvas>
+    <script>
+      const bar = document.querySelector('div');
+      const [small, hidden, game] = document.querySelectorAll('canvas');
+      small.getContext('2d').fillRect(0, 0, 5, 5);
+      hidden.getContext('2d').fillRect(0, 0, 5, 5);
+      const gl = game.getContext('webgl');
+      window.samples = [];
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+        if (source === game) window.samples.push(performance.now());
+        return draw.call(this, source, ...args);
+      };
+      window.framesSeen = 0;
+      window.onload = () => {
+        window.started = performance.now();
+        requestAnimationFrame(function animate(now) {
+          window.framesSeen++;
+          bar.style.width = (now - started) / 80 + '%';
+          if (now - started < 8000) {
+            requestAnimationFrame(animate);
+            return;
+          }
+          bar.remove();
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(10, 10, 20, 20);
+          gl.clearColor(0, 1, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          game.addEventListener('pointerdown', () => {
+            window.pressedAt = performance.now() - started;
+            gl.clearColor(1, 0, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+          });
+        });
+      };
+    </script>`);
+  await cdp.navigate(folder.panelUrl);
+  await waitInPage("document.querySelector('iframe').contentWindow.framesSeen > 0");
+}
+
+test('an action at one second waits for the WebGL picture and the countdown', { skip: SKIP }, async () => {
+  await openAnimatedLoader();
+  await waitInPage(`(() => {
+    const w = document.querySelector('iframe').contentWindow;
+    return w.performance.now() - w.started >= 1000;
+  })()`);
+  const status = await cdp.evaluate("document.getElementById('status').textContent");
+  const action = await send('press 20,20 0.016s');
+  const elapsed = await inFrame('w.performance.now() - w.started');
+  assert.ok(elapsed >= 9000 && elapsed <= 11000, `stopped at ${elapsed} ms`);
+  assert.match(status, /^게임을 불러오는 중 · [1-9]\d*.*초/);
+  assert.ok(action.ok, action.error);
+  assert.ok(await inFrame('w.pressedAt >= 9000 && w.pressedAt <= 11000'));
+  assert.match(action.line, /바뀜/);
+  const samples = await inFrame('w.samples.filter(time => time >= w.started && time - w.started < 8000)');
+  assert.ok(samples.length > 0 && samples.length <= 32, `sampled ${samples.length} times`);
+});
+
+test('manual freeze stops the animated loader immediately', { skip: SKIP }, async () => {
+  await openAnimatedLoader();
+  await cdp.evaluate("document.getElementById('freeze').click()");
+  await waitInPage("document.getElementById('status').textContent.startsWith('멈춤')", 1000);
+  const frames = await inFrame('w.framesSeen');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(await inFrame('w.framesSeen'), frames);
+  assert.equal(await inFrame('w.document.querySelector("div").textContent'), 'Loading');
+});
+
 test('a slow loading game is not frozen before its first frame', { skip: SKIP }, async () => {
   const folder = await uploadPlayFolder('late-start', { lateStartMs: 700, readyAfterMs: 300 });
   await readyPanel(folder.panelUrl);
@@ -1114,7 +1189,7 @@ for (const [mode, name] of [
   test(name, { skip: SKIP }, async () => {
     const manual = mode === 'manual';
     const automatic = mode === 'automatic';
-    const folder = await uploadPlayFolder('loading', { readyAfterMs: automatic ? 0 : 60000 });
+    const folder = await uploadPlayFolder('loading', { readyAfterMs: manual ? 60000 : 0 });
     const gate = Promise.withResolvers();
     blockedImage = gate.promise;
     bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>

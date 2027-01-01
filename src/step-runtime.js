@@ -26,7 +26,6 @@ export const STEP_RUNTIME = String.raw`
   var readyTimer = null;
   var readyPoll = null;
   var loadFallback = null;
-  var firstFrameSeen = false;
   var mode = 'running';
   var frozen = false;
   var lost = false;
@@ -400,14 +399,15 @@ export const STEP_RUNTIME = String.raw`
   function getMainCanvas() {
     var list = document.querySelectorAll('canvas');
     var best = null;
-    var bestArea = -1;
+    var bestArea = 0;
     for (var i = 0; i < list.length; i += 1) {
       var rect = list[i].getBoundingClientRect();
       var area = Math.max(0, rect.width) * Math.max(0, rect.height);
-      if (area > bestArea || (area === bestArea && best === null)) {
-        best = list[i];
-        bestArea = area;
-      }
+      if (area <= bestArea || rect.right <= 0 || rect.bottom <= 0 ||
+          rect.left >= window.innerWidth || rect.top >= window.innerHeight) continue;
+      if (list[i].checkVisibility && !list[i].checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      best = list[i];
+      bestArea = area;
     }
     return best;
   }
@@ -463,7 +463,10 @@ export const STEP_RUNTIME = String.raw`
   function captureFrameSnapshot() {
     if (lost) return;
     var info = canvasShownSize();
-    if (!info.canvas || !info.width || !info.height) return;
+    if (!info.canvas || !info.width || !info.height) {
+      snapshotValid = false;
+      return;
+    }
     try {
       if (snapshotCanvas.width !== info.width) snapshotCanvas.width = info.width;
       if (snapshotCanvas.height !== info.height) snapshotCanvas.height = info.height;
@@ -492,14 +495,14 @@ export const STEP_RUNTIME = String.raw`
       }
       return true;
     } catch (e) {
-      return false;
+      return null;
     }
   }
 
   function checkShownOrLost() {
     if (lost || !snapshotValid) return false;
     var flat = snapshotIsFlat();
-    if (!hasShownPicture && !flat) hasShownPicture = true;
+    if (!hasShownPicture && flat === false) hasShownPicture = true;
     if (hasShownPicture && flat) {
       markLost('flat');
       return true;
@@ -553,12 +556,6 @@ export const STEP_RUNTIME = String.raw`
         pendingRaf.delete(id);
         try { callback(stamp); } catch (error) { reportErrorAsync(error); }
       }
-      captureFrameSnapshot();
-      if (!firstFrameSeen) {
-        firstFrameSeen = true;
-        if (mode === 'running') postState();
-        armReadyTimer();
-      }
       if (mode === 'running' && pendingRaf.size > 0) scheduleNativeRaf();
     });
   }
@@ -578,7 +575,7 @@ export const STEP_RUNTIME = String.raw`
     if (mode !== 'running' || readyTimer !== null) return;
     clearReadyWatchers();
     if (readyAfterMs <= 0) {
-      stopClock();
+      stopClock(true);
       if (!checkShownOrLost()) postState({ png: encodeSnapshot() });
       return;
     }
@@ -594,17 +591,16 @@ export const STEP_RUNTIME = String.raw`
     readyPoll = null;
     if (mode !== 'running' || readyTimer !== null) return;
     captureFrameSnapshot();
-    if (snapshotValid && !snapshotIsFlat()) {
+    if (snapshotValid && (hasShownPicture || snapshotIsFlat() === false)) {
       hasShownPicture = true;
       armReadyTimer();
       return;
     }
-    readyPoll = realSetTimeout(pollForFirstPicture, 100);
+    readyPoll = realSetTimeout(pollForFirstPicture, 250);
   }
 
   function startReadyFallback() {
-    if (mode !== 'running' || readyTimer !== null || readyPoll !== null || loadFallback !== null) return;
-    readyPoll = realSetTimeout(pollForFirstPicture, 100);
+    if (mode !== 'running' || readyTimer !== null || loadFallback !== null) return;
     loadFallback = realSetTimeout(function () {
       loadFallback = null;
       if (mode !== 'running') return;
@@ -752,7 +748,7 @@ export const STEP_RUNTIME = String.raw`
     window.clearInterval = clearTimer;
   } catch (e) {}
 
-  function stopClock() {
+  function stopClock(alreadyCaptured) {
     if (mode !== 'running') return;
     var perf = realPerfNow();
     var date = realDateNow();
@@ -778,8 +774,7 @@ export const STEP_RUNTIME = String.raw`
       }
     });
     muteAll();
-    captureFrameSnapshot();
-    if (!hasShownPicture && snapshotValid && sampleVariation()) hasShownPicture = true;
+    if (!alreadyCaptured) captureFrameSnapshot();
   }
 
   // ---- real input events on the game canvas.
@@ -1403,6 +1398,8 @@ export const STEP_RUNTIME = String.raw`
     }
   });
 
+  // Inspect the canvas independently of loading animations, even before load.
+  readyPoll = realSetTimeout(pollForFirstPicture, 250);
   window.addEventListener('DOMContentLoaded', function () {
     muteAll();
     postState();
