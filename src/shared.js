@@ -79,3 +79,127 @@ export function parseNote(text) {
     return null;
   }
 }
+
+export const PLAY_CONFIG_FILE = 'playroom-play.json';
+export const PLAY_RESERVED = ['~play', '~step'];
+export const PLAY_LIMITS = {
+  readyAfterMs: 60_000,
+  readyDefaultMs: 3_000,
+  maxActionSeconds: 10,
+  maxParts: 5,
+  turnSeconds: 0.5,
+  stepsPerSecond: 60,
+};
+
+const PLAY_BUILTINS = [
+  '누르기',
+  '누르고',
+  'press',
+  'tap',
+  '끌기',
+  'drag',
+  '키',
+  'key',
+  '기다리기',
+  'wait',
+];
+
+/** A playroom-play.json that is not the shape the page accepts. */
+export class PlayConfigError extends Error {}
+
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const onlyFields = (value, names, where) => {
+  const extra = Object.keys(value).find((name) => !names.includes(name));
+  if (extra !== undefined) throw new PlayConfigError(`${where}: unknown field "${extra}"`);
+};
+const fraction = (value, where) => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw new PlayConfigError(`${where}: must be a number from 0 to 1`);
+  }
+  return value;
+};
+const point = (value, where) => {
+  if (!isObject(value)) throw new PlayConfigError(`${where}: must be { x, y }`);
+  onlyFields(value, ['x', 'y'], where);
+  return { x: fraction(value.x, `${where}.x`), y: fraction(value.y, `${where}.y`) };
+};
+const word = (value, where) => {
+  if (typeof value !== 'string' || !value.trim() || value !== value.trim()) {
+    throw new PlayConfigError(`${where}: must be a non-empty word or phrase`);
+  }
+  if ([...value].length > 60 || /[\p{Cc}+]/u.test(value)) {
+    throw new PlayConfigError(`${where}: must be at most 60 letters, without line breaks or "+"`);
+  }
+  return value;
+};
+
+/** The checked playroom-play.json value, or throws PlayConfigError. */
+export function checkPlayConfig(value) {
+  if (!isObject(value)) throw new PlayConfigError('must be a JSON object');
+  onlyFields(value, ['readyAfterMs', 'controls'], 'playroom-play.json');
+  const readyAfterMs = value.readyAfterMs ?? PLAY_LIMITS.readyDefaultMs;
+  if (!Number.isInteger(readyAfterMs) || readyAfterMs < 0 || readyAfterMs > PLAY_LIMITS.readyAfterMs) {
+    throw new PlayConfigError(`readyAfterMs: must be a whole number from 0 to ${PLAY_LIMITS.readyAfterMs}`);
+  }
+  const controls = {};
+  if (value.controls !== undefined) {
+    if (!isObject(value.controls)) throw new PlayConfigError('controls: must be an object');
+    for (const [name, spec] of Object.entries(value.controls)) {
+      if (PLAY_BUILTINS.includes(name)) throw new PlayConfigError(`control "${name}": a built-in word`);
+      word(name, 'control name');
+      if (!isObject(spec)) throw new PlayConfigError(`control "${name}": must be an object`);
+      const kinds = ['hold', 'wheel'].filter((kind) => spec[kind] !== undefined);
+      if (kinds.length !== 1) throw new PlayConfigError(`control "${name}": needs exactly one of hold or wheel`);
+      const kind = kinds[0];
+      onlyFields(spec, [kind, ...(kind === 'wheel' ? ['release'] : [])], `control "${name}"`);
+      if (kind === 'hold') {
+        controls[name] = { hold: point(spec.hold, `control "${name}".hold`) };
+        continue;
+      }
+      const wheel = spec.wheel;
+      if (!isObject(wheel)) throw new PlayConfigError(`control "${name}".wheel: must be an object`);
+      const centreKey = wheel.centre !== undefined ? 'centre' : 'center';
+      const startKey = ['startAngle', 'start_angle', 'start'].find((key) => wheel[key] !== undefined) ?? 'startAngle';
+      onlyFields(wheel, [centreKey, 'radius', startKey], `control "${name}".wheel`);
+      const centre = point(wheel[centreKey], `control "${name}".wheel.${centreKey}`);
+      const radius = wheel.radius;
+      if (typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 0 || radius > 1) {
+        throw new PlayConfigError(`control "${name}".wheel.radius: must be a number above 0 and at most 1`);
+      }
+      const startAngle = wheel[startKey];
+      if (typeof startAngle !== 'number' || !Number.isFinite(startAngle) || Math.abs(startAngle) > 3600) {
+        throw new PlayConfigError(`control "${name}".wheel.${startKey}: must be a number of degrees`);
+      }
+      const release = spec.release === undefined ? `${name} 놓기` : word(spec.release, `control "${name}".release`);
+      if (PLAY_BUILTINS.includes(release) || release === name) {
+        throw new PlayConfigError(`control "${name}".release: must be its own word or phrase`);
+      }
+      controls[name] = { wheel: { centre, radius, startAngle }, release };
+    }
+    const names = Object.keys(controls);
+    const releases = new Map();
+    for (const [name, spec] of Object.entries(controls)) {
+      if (spec.release) {
+        if (names.includes(spec.release)) {
+          throw new PlayConfigError(`release "${spec.release}": collides with a control name`);
+        }
+        if (releases.has(spec.release)) {
+          throw new PlayConfigError(`release "${spec.release}": used by two controls`);
+        }
+        releases.set(spec.release, name);
+      }
+    }
+  }
+  return { readyAfterMs, controls };
+}
+
+/** Reads JSON text, throwing PlayConfigError when it is not usable. */
+export function parsePlayConfig(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new PlayConfigError('not JSON');
+  }
+  return checkPlayConfig(value);
+}

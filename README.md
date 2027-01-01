@@ -119,6 +119,129 @@ Refusals: `400` bad note, `403` another origin, `404` no such page or no notes t
 
 In the bucket the notes are under `notes/`, apart from the folders, so removing a folder keeps its younger notes. `rm` and `prune` remove older ones of pages that are gone; the newest entry keeps its place, emptied, to mark how far the numbering has come.
 
+## Play mode for step-by-step play
+
+For a folder whose page is a game, `/p/<id>/~play/` adds an ordinary web panel
+outside the game picture. The panel loads `/p/<id>/~step/` in a frame: that is the
+folder's `index.html` with a `<base href="/p/<id>/">` and one script before every
+other script, so relative files still load from the folder root. Both addresses
+obey the folder's expiry and refusals, and nothing is written to the bucket.
+Uploading a folder with a top-level `~play` or `~step` is refused. The ordinary
+`/p/<id>/` address answers exactly as it did before.
+
+### Clock and input
+
+Loading runs in real time. The clock stops when someone presses **멈추고 시작**,
+or after the first frame is drawn plus `readyAfterMs` from `playroom-play.json`
+(3000 ms when the file is absent). After that, time moves only in steps of
+1/60 second. In each step the timers due at that time run first, then the frame;
+`requestAnimationFrame` timestamps, `performance.now`, `Date.now()` and `new Date()`
+all use the same game clock. Network and decoding promises keep running normally.
+Sound is muted in this mode.
+
+Actions are sent from one text box (Enter or **보내기**) or from the action
+buttons. Korean and English action words are accepted, with `초` or `s` for
+seconds and `도` or `deg` for degrees:
+
+| Action | Meaning |
+|---|---|
+| `누르기 X,Y 0.3초` / `press X,Y 0.3s` | touch and hold at picture pixel `X,Y` for 0.3 seconds |
+| `끌기 X,Y에서 X,Y 0.5초` / `drag X,Y to X,Y 0.5s` | touch and drag along the straight line for 0.5 seconds |
+| `키 W 0.5초` / `key W 0.5s` | hold a key for 0.5 seconds |
+| `기다리기 1초` / `wait 1s` | let 1 second pass with no input |
+| `<hold name> 0.5초` | hold that named control for 0.5 seconds |
+| `<wheel name> 왼쪽 90도` / `<wheel name> right 90deg` | drag a finger along the wheel's arc; it stays down |
+| `<release name>` | lift the wheel finger (default `<name> 놓기`) |
+
+`X,Y` are pixels of the picture shown, measured from its top-left corner. Join
+actions with ` + ` to make separate fingers act together, for example
+`가속 0.5초 + 핸들 왼쪽 90도`. An action is at most 10 seconds and five parts.
+A word the page does not know, an over-long action or an out-of-picture coordinate
+does nothing, passes no time, and is refused with the list of words the page
+knows. A wheel turn takes 0.5 seconds unless a duration follows the angle; a
+release takes one step (1/60 second). Each duration is rounded to the nearest
+1/60-second step.
+
+The actions become ordinary pointer, touch, mouse and key events on the game
+canvas, spread over the steps. No game function is called and no game state is
+read. The picture is a PNG of the canvas at its shown size, taken in the same
+task as the frame it drew. Before and after pictures that are equal are shown
+with **화면이 그대로예요**.
+
+### `playroom-play.json`
+
+An optional JSON file in the folder names the controls and tunes the ready
+moment. `put` checks it before uploading anything and refuses a broken file; the
+file is served with the folder like any other static file. Unknown fields and
+wrong types are refused.
+
+```json
+{
+  "readyAfterMs": 3000,
+  "controls": {
+    "가속": { "hold": { "x": 0.75, "y": 0.75 } },
+    "핸들": {
+      "wheel": { "centre": { "x": 0.25, "y": 0.75 }, "radius": 0.15, "startAngle": 0 },
+      "release": "핸들 놓기"
+    }
+  }
+}
+```
+
+- `readyAfterMs`: optional whole number of milliseconds from 0 to 60000; default 3000.
+- `controls`: optional object. Each control name is a word or phrase used in actions.
+  - `hold`: `{ "x": 0..1, "y": 0..1 }`, a point as fractions of the canvas's shown width and height.
+  - `wheel`: `centre` (`{ "x": 0..1, "y": 0..1 }` fractions of the canvas), `radius` (fraction of the canvas's shorter side, above 0 and at most 1), and `startAngle` (degrees, increasing clockwise from the right on screen). `left`/`왼쪽` decreases the angle and `right`/`오른쪽` increases it. The finger goes down at the start angle, follows the arc over the steps and stays down until its release word is sent.
+  - `release`: optional word or phrase for a wheel; default `<control name> 놓기`. A release must not collide with a built-in action or another control name.
+- Colour/centre keyword aliases accepted for compatibility: `center` for `centre`, and `start`/`start_angle` for `startAngle`.
+
+### Panel, records and saves
+
+Choose the portrait panel: the panel is 390 px wide, matching a 390×844 target,
+and the game iframe keeps its full reported size (no scaling). The panel shows a
+status line (`멈춤 · 게임 시간 12.5초 · 동작 14번`), action buttons, the text box,
+the before and after pictures side by side as ordinary `<img>` elements with
+pixel coordinate marks along all four edges, the visible page text plus an
+optional `window.playroomWords()` return, then the action history newest first
+with a one-line memo for every action. Every control is an ordinary button, text
+input or text with an accessible name. The panel page also answers
+`window.playroomPlay.send("가속 0.5초")` with a promise of the same line of record.
+
+**기록 받기** downloads one self-contained HTML file with the pictures inside,
+limited to 20 MB; if it would be larger, older pictures are shrunk first.
+**글 기록 받기** downloads a text file with one line per action: number, words
+sent, game seconds, wall seconds, visible text, changed or not, memo. Game
+seconds is the stepped game time at the end of the action; wall seconds is the
+real time since the page started loading. Both start with the title, folder
+date, folder size, browser, and the sentence that this play stood still between
+actions. **처음부터** keeps the finished record for download and reloads the
+game with a new record.
+
+In step mode the frame's `localStorage` and `sessionStorage` keys and IndexedDB
+database names are prefixed with `~step:`, so they do not mix with a person's
+normal play on the same host. The game still sees its own unprefixed names.
+A store that cannot be separated is a browser store outside these APIs: cookies,
+Cache Storage and service workers, Origin Private File System (OPFS), and any
+WebSQL or other storage the page may use remain shared with normal pages on the
+same host.
+
+If `webglcontextlost` fires, or a canvas that once showed a picture becomes one
+flat colour, the status says **화면이 사라짐**, actions stop, and the record keeps
+the action number and the wall time since loading. When WebGL is unavailable at
+the start, the panel shows a plain message instead of an empty game.
+
+### What play mode cannot tell
+
+The record never reads game state and never shows distances, angles, positions or
+answers of its own; it reports only what was sent, the clocks, the visible text,
+whether the picture changed, and the memo. It cannot tell difficulty, feel, or
+whether the player hurried. Hidden page text is not visible text, and text drawn
+inside the canvas is only recorded if `window.playroomWords()` returns it. A
+canvas made unreadable by cross-origin pictures cannot be captured as a PNG. It
+does not replay or edit earlier actions, does not run the game on the server,
+and cannot tell you what a game does with its sound because sound is muted in
+this mode.
+
 ## Limits
 
 - A folder stays 1 to 60 days; 14 if you do not say.
