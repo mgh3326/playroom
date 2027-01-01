@@ -24,7 +24,8 @@ const PANEL_SCRIPT = String.raw`
   var controls = config.controls || {};
   var STEPS_PER_SECOND = 60;
   var MAX_RECORD_BYTES = 20000000;
-  var INITIAL_VIEWPORT = { width: 390, height: 844 };
+  var viewport = config.size || '390x844';
+  var sizeButtons = document.querySelectorAll('button[data-size]');
   var TRANSPARENT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
   var WEBGL_MISSING = 'WebGL을 쓸 수 없어요. 이 브라우저에서는 게임 화면을 만들 수 없어요.';
   var SENTENCE = '이 플레이는 동작과 동작 사이에 시간이 멈춰 있었습니다.';
@@ -300,10 +301,9 @@ const PANEL_SCRIPT = String.raw`
   }
 
   function applyIframeSize() {
-    if (state.gameSize.width > 0 && state.gameSize.height > 0) {
-      iframe.style.width = Math.max(INITIAL_VIEWPORT.width, state.gameSize.width) + 'px';
-      iframe.style.height = Math.max(INITIAL_VIEWPORT.height, state.gameSize.height) + 'px';
-    }
+    var dimensions = viewport.split('x');
+    iframe.style.width = Math.max(Number(dimensions[0]), state.gameSize.width) + 'px';
+    iframe.style.height = Math.max(Number(dimensions[1]), state.gameSize.height) + 'px';
   }
 
   function setDisabled(disabled) {
@@ -796,6 +796,10 @@ const PANEL_SCRIPT = String.raw`
   }
 
   function loadGame() {
+    applyIframeSize();
+    sizeButtons.forEach(function (button) {
+      button.setAttribute('aria-pressed', String(button.dataset.size === viewport));
+    });
     iframe.contentWindow.location.replace(frameUrl());
   }
 
@@ -898,6 +902,12 @@ const PANEL_SCRIPT = String.raw`
     downloadTextRecord(currentRecord());
   });
   restartButton.addEventListener('click', restartGame);
+  sizeButtons.forEach(function (button) {
+    button.addEventListener('click', function () {
+      viewport = button.dataset.size;
+      restartGame();
+    });
+  });
 
   window.playroomPlay = {
     send: function (text) {
@@ -923,10 +933,11 @@ const PANEL_STYLE = `
 :root { color-scheme: light; --line: #999; --soft: #eee; }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
-body { font: 14px/1.4 system-ui, sans-serif; background: #f6f6f6; color: #111; }
-#game-wrap { width: fit-content; line-height: 0; background: #111; }
+body { display: flex; flex-wrap: wrap; align-items: flex-start; font: 14px/1.4 system-ui, sans-serif; background: #f6f6f6; color: #111; }
+#game-wrap { flex: none; width: fit-content; line-height: 0; background: #111; }
 #game { border: 0; display: block; background: #111; width: 390px; height: 844px; }
-#panel { width: 390px; max-width: 100%; padding: 8px; background: #fff; color: #111; }
+#panel { flex: none; width: 390px; padding: 8px; background: #fff; color: #111; }
+button[aria-pressed="true"] { font-weight: bold; }
 #panel h2 { font-size: 13px; margin: 8px 0 3px; }
 #status { font-weight: 700; margin: 0 0 4px; }
 #loss-info { margin: 0 0 4px; font-weight: 700; }
@@ -996,6 +1007,10 @@ export function renderPlayPage({ meta, config, configError = null }) {
 <button id="download-html" type="button">기록 받기</button>
 <button id="download-text" type="button">글 기록 받기</button>
 <button id="restart" type="button">처음부터</button>
+</div>
+<div class="toolbar" role="group" aria-label="게임 크기를 바꾸고 처음부터 시작">
+<button type="button" data-size="390x844">세로 390×844</button>
+<button type="button" data-size="844x390">가로 844×390</button>
 </div>
 <form id="action-form">
 <label for="action-input">동작</label>

@@ -29,9 +29,14 @@ let chrome;
 let cdp;
 let blockedImage;
 
-async function uploadPlayFolder(name, options) {
+async function uploadPlayFolder(name, options, size) {
   const dir = join(scratch, name);
   await writePlayBuild(dir, options);
+  if (size) {
+    const path = join(dir, 'playroom-play.json');
+    const config = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...config, size }));
+  }
   const out = [];
   const err = [];
   const code = await runCommand(['put', dir, '--title', '단계 놀이'], {
@@ -61,6 +66,10 @@ async function waitInPage(condition, timeout = 15000) {
 
 async function readyPanel(url) {
   await cdp.navigate(url);
+  await waitForFrozenGame();
+}
+
+async function waitForFrozenGame() {
   await waitInPage(`(() => {
     const frame = document.querySelector('iframe');
     const status = document.getElementById('status');
@@ -719,6 +728,49 @@ test('the iframe starts at the chosen 390x844 viewport for responsive pages', { 
   assert.equal(style.height, '844px');
 });
 
+for (const configured of [true, false]) {
+  test(`landscape from the first script via ${configured ? 'config' : 'button'}`, { skip: SKIP }, async () => {
+    const folder = await uploadPlayFolder('viewport', {
+      responsive: true, readyAfterMs: 150,
+    }, configured ? '844x390' : undefined);
+    await readyPanel(folder.panelUrl);
+    async function checkViewport(width, height) {
+      // The fixture copies innerWidth and innerHeight to its canvas once during startup.
+      assert.deepEqual(await inFrame(`[w.innerWidth, w.innerHeight, w.document.querySelector('canvas').width,
+        w.document.querySelector('canvas').height]`), [width, height, width, height]);
+      const action = await send('wait 0.1s');
+      assert.ok(action.ok, action.error);
+      const layout = await cdp.evaluate(`(async () => {
+        const game = document.getElementById('game').getBoundingClientRect();
+        const panel = document.getElementById('panel').getBoundingClientRect();
+        const shots = [...document.querySelectorAll('#shots img')];
+        await Promise.all(shots.map(img => img.decode()));
+        return {
+          panel: panel.width,
+          clear: panel.top >= game.bottom || panel.left >= game.right,
+          pictures: shots.map(img => [img.naturalWidth, img.naturalHeight, img.width, img.height])
+        };
+      })()`);
+      assert.deepEqual(layout, {
+        panel: 390, clear: true,
+        pictures: [[width, height, width, height], [width, height, width, height]],
+      });
+    }
+    async function choose(size) {
+      await cdp.evaluate(`document.querySelector('button[data-size="${size}"]').click()`);
+      await waitForFrozenGame();
+      assert.equal(await cdp.evaluate("document.querySelectorAll('#history li').length"), 0);
+    }
+    if (!configured) {
+      await checkViewport(390, 844);
+      await choose('844x390');
+    }
+    await checkViewport(844, 390);
+    await choose('390x844');
+    await checkViewport(390, 844);
+  });
+}
+
 test('a game drawn from timers without requestAnimationFrame still freezes and keeps its picture', { skip: SKIP }, async () => {
   const folder = await uploadPlayFolder('no-raf', { noRaf: true, readyAfterMs: 400 });
   await readyPanel(folder.panelUrl);
@@ -975,7 +1027,7 @@ test('restart replaces the game in browser history', { skip: SKIP }, async () =>
   await readyPanel(folder.panelUrl);
   const length = await cdp.evaluate('history.length');
   await cdp.evaluate("document.getElementById('restart').click()");
-  await waitInPage("document.querySelector('iframe').contentWindow.__playTest && document.getElementById('status').textContent.startsWith('멈춤')");
+  await waitForFrozenGame();
   assert.equal(await cdp.evaluate('history.length'), length);
   const back = cdp.once('Page.frameNavigated');
   await cdp.evaluate('setTimeout(() => history.back(), 0)');

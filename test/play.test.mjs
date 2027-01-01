@@ -189,9 +189,17 @@ test('a broken config in an old folder is shown, not thrown', async () => {
   assert.equal(step.status, 200);
 });
 
+test('play size defaults to portrait and accepts either viewport', () => {
+  assert.equal(parsePlayConfig('{}').size, '390x844');
+  for (const size of ['390x844', '844x390']) {
+    assert.equal(parsePlayConfig(JSON.stringify({ size })).size, size);
+  }
+});
+
 test('play config checks hold, wheel, release and limits', () => {
   assert.deepEqual(parsePlayConfig(JSON.stringify(config)), {
     readyAfterMs: 1200,
+    size: '390x844',
     controls: {
       가속: { hold: { x: 0.75, y: 0.75 } },
       핸들: {
@@ -200,7 +208,7 @@ test('play config checks hold, wheel, release and limits', () => {
       },
     },
   });
-  assert.deepEqual(parsePlayConfig('{}'), { readyAfterMs: 3000, controls: {} });
+  assert.deepEqual(parsePlayConfig('{}'), { readyAfterMs: 3000, size: '390x844', controls: {} });
   const proto = parsePlayConfig('{"controls":{"__proto__":{"hold":{"x":0.5,"y":0.5}}}}');
   assert.deepEqual(Object.keys(proto.controls), ['__proto__']);
   assert.deepEqual(Object.getOwnPropertyDescriptor(proto.controls, '__proto__').value, { hold: { x: 0.5, y: 0.5 } });
@@ -271,6 +279,9 @@ test('put refuses a malformed playroom-play.json before any upload', async () =>
     '[]',
     JSON.stringify({ readyAfterMs: -1 }),
     JSON.stringify({ readyAfterMs: '3s' }),
+    '{"size":"844x391"}',
+    '{"size":null}',
+    '{"size":[844,390]}',
     JSON.stringify({ controls: { x: { hold: { x: 2, y: 0 } } } }),
     JSON.stringify({ controls: { x: { wheel: { centre: { x: 0.5, y: 0.5 }, radius: 0, startAngle: 0 } } } }),
   ];

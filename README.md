@@ -193,6 +193,7 @@ wrong types are refused.
 ```json
 {
   "readyAfterMs": 3000,
+  "size": "390x844",
   "controls": {
     "가속": { "hold": { "x": 0.75, "y": 0.75 } },
     "핸들": {
@@ -204,6 +205,7 @@ wrong types are refused.
 ```
 
 - `readyAfterMs`: optional whole number of milliseconds from 0 to 60000; default 3000.
+- `size`: optional starting viewport, `"390x844"` (default) or `"844x390"`.
 - `controls`: optional object. Each control name is a word or phrase used in actions.
   - `hold`: `{ "x": 0..1, "y": 0..1 }`, a point as fractions of the canvas's shown width and height.
   - `wheel`: `centre` (`{ "x": 0..1, "y": 0..1 }` fractions of the canvas), `radius` (fraction of the canvas's shorter side, above 0 and at most 1), and `startAngle` (degrees, increasing clockwise from the right on screen). `left`/`왼쪽` decreases the angle and `right`/`오른쪽` increases it. The finger goes down at the start angle, follows the arc over the steps and stays down until its release word is sent; after a release, the next turn starts at `startAngle` again.
@@ -212,9 +214,11 @@ wrong types are refused.
 
 ### Panel, records and saves
 
-Choose the portrait panel: the panel is 390 px wide, matching a 390×844 target.
-The game iframe starts at that 390×844 viewport and grows only when the canvas
-itself is larger, keeping the game's full size without scaling. The panel shows a
+Set `"size": "844x390"` in `playroom-play.json` for landscape or use the default
+`"390x844"` for portrait. `put` rejects other sizes. The iframe starts at the
+selected size and grows to fit larger canvases. Either size button restarts the
+game at that size, just like **처음부터**. The 390 px panel sits beside the game
+when there is room and below it otherwise. The panel shows a
 status line (`멈춤 · 게임 시간 12.5초 · 동작 14번`), action buttons, the text box,
 the before and after pictures side by side as ordinary `<img>` elements with
 pixel coordinate marks along all four edges, the visible page text plus an
@@ -224,7 +228,8 @@ input or text with an accessible name. The panel page also answers
 `window.playroomPlay.send("가속 0.5초")` with a promise of the same line of record.
 
 **기록 받기** downloads one self-contained HTML file with the pictures inside,
-limited to 20 MB; if it would be larger, older pictures are shrunk first.
+limited to 20 MB; if it would be larger, older pictures are shrunk first. If the
+record still exceeds the limit, the panel shows an error and cancels the download.
 **글 기록 받기** downloads a text file with one line per action: number, words
 sent, game seconds, wall seconds, visible text, changed or not, memo. Game
 seconds is the stepped game time at the end of the action; wall seconds is the
