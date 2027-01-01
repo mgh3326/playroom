@@ -24,7 +24,7 @@ const PANEL_SCRIPT = String.raw`
   var controls = config.controls || {};
   var STEPS_PER_SECOND = 60;
   var MAX_RECORD_BYTES = 20000000;
-  var TRANSPARENT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  var TRANSPARENT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
   var WEBGL_MISSING = 'WebGL을 쓸 수 없어요. 이 브라우저에서는 게임 화면을 만들 수 없어요.';
   var SENTENCE = '이 플레이는 동작과 동작 사이에 시간이 멈춰 있었습니다.';
 
@@ -878,20 +878,20 @@ const PANEL_SCRIPT = String.raw`
 `;
 
 const PANEL_STYLE = `
-:root { color-scheme: light dark; --line: #999; --soft: #eee; }
+:root { color-scheme: light; --line: #999; --soft: #eee; }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
 body { font: 14px/1.4 system-ui, sans-serif; background: #f6f6f6; color: #111; }
-#game-wrap { line-height: 0; background: #111; }
+#game-wrap { width: fit-content; line-height: 0; background: #111; }
 #game { border: 0; display: block; background: #111; }
 #panel { width: 390px; max-width: 100%; padding: 8px; background: #fff; color: #111; }
-#panel h2 { font-size: 13px; margin: 12px 0 4px; }
-#status { font-weight: 700; margin: 0 0 6px; }
-#loss-info { margin: 0 0 6px; font-weight: 700; }
-.toolbar, #buttons { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+#panel h2 { font-size: 13px; margin: 8px 0 3px; }
+#status { font-weight: 700; margin: 0 0 4px; }
+#loss-info { margin: 0 0 4px; font-weight: 700; }
+.toolbar, #buttons { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0; }
 button, input { font: inherit; }
 button { padding: 4px 7px; }
-form { display: flex; gap: 4px; align-items: center; margin: 6px 0; }
+form { display: flex; gap: 4px; align-items: center; margin: 4px 0; }
 form label { flex: 0 0 auto; }
 #action-input { flex: 1 1 auto; min-width: 0; padding: 4px; }
 #error { min-height: 1.4em; margin: 4px 0; color: #9b0000; }
@@ -910,9 +910,9 @@ form label { flex: 0 0 auto; }
 #same { margin: 4px 0; font-weight: 700; }
 #visible-text { white-space: pre-wrap; margin: 0; min-height: 1.4em; }
 #history { list-style: none; padding: 0; margin: 0; }
-#history li { border-top: 1px solid var(--line); padding: 5px 0; }
+#history li { border-top: 1px solid var(--line); padding: 3px 0; }
 #history .line { margin: 0; }
-#history .seen { margin: 2px 0; color: #444; white-space: pre-wrap; }
+#history .seen { margin: 1px 0; color: #444; white-space: pre-wrap; }
 #history label { display: flex; gap: 4px; align-items: center; font-size: 12px; }
 #history input { flex: 1 1 auto; min-width: 0; padding: 3px; }
 #archive-list { padding-left: 18px; }
