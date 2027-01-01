@@ -1,7 +1,20 @@
 // Serves uploaded folders at /p/<id>/ until their date, and takes and hands out
 // review notes. Everything else is GET and HEAD only.
 import { NoteRefusal, notesAfter, takeNote } from './notes.js';
-import { fileKey, isCursor, isExpired, isId, metaKey, notesSettings, parseMeta } from './shared.js';
+import { renderPlayPage, renderStepPage } from './play-page.js';
+import {
+  PLAY_CONFIG_FILE,
+  PlayConfigError,
+  checkPlayConfig,
+  fileKey,
+  isCursor,
+  isExpired,
+  isId,
+  metaKey,
+  notesSettings,
+  parseMeta,
+  parsePlayConfig,
+} from './shared.js';
 
 const MAX_CACHE_SECONDS = 3600;
 
@@ -74,6 +87,22 @@ function parseRange(header, size) {
 
 const json = (request, body) =>
   plain(request, 200, JSON.stringify(body), { 'Content-Type': 'application/json' });
+
+const html = (request, body) => plain(request, 200, body, { 'Content-Type': 'text/html; charset=utf-8' });
+
+async function readPlayConfig(env, id, meta) {
+  const fallback = checkPlayConfig({});
+  const entry = meta.files.find((file) => file.path === PLAY_CONFIG_FILE);
+  if (!entry) return { config: fallback, configError: null };
+  const stored = await env.BUCKET.get(fileKey(id, entry.path));
+  if (!stored) return { config: fallback, configError: `${PLAY_CONFIG_FILE} cannot be read` };
+  try {
+    return { config: parsePlayConfig(await stored.text()), configError: null };
+  } catch (error) {
+    if (!(error instanceof PlayConfigError)) throw error;
+    return { config: fallback, configError: `${PLAY_CONFIG_FILE}: ${error.message}` };
+  }
+}
 
 async function readMeta(env, id) {
   const stored = await env.BUCKET.get(metaKey(id));
@@ -154,7 +183,20 @@ export async function handle(request, env, clock = Date.now) {
     });
   }
 
-  const path = filePath(rest);
+  if (rest === '/~play/' || rest === '/~step/') {
+    const play = await readPlayConfig(env, id, meta);
+    if (rest === '/~play/') {
+      return html(request, renderPlayPage({ meta, config: play.config, configError: play.configError }));
+    }
+    const index = meta.files.find((entry) => entry.path === 'index.html');
+    if (!index) return notFound(request);
+    const stored = await env.BUCKET.get(fileKey(id, index.path));
+    if (!stored) return notFound(request);
+    return html(request, renderStepPage(await stored.text(), { id, config: play.config }));
+  }
+
+  const fileRest = rest.startsWith('/~step/') ? rest.slice('/~step'.length) : rest;
+  const path = filePath(fileRest);
   const file = meta.files.find((entry) => entry.path === path);
   if (!file) return notFound(request);
 
