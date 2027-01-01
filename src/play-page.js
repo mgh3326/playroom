@@ -66,6 +66,7 @@ const PANEL_SCRIPT = String.raw`
     webglMissing: false,
     lost: null,
     inFlightNumber: null,
+    generation: 0,
     queue: Promise.resolve()
   };
 
@@ -146,6 +147,13 @@ const PANEL_SCRIPT = String.raw`
   function parsePart(text) {
     var trimmed = text.trim();
     if (!trimmed) throw new Error(unknownMessage(text));
+    var names = Object.keys(controls).slice().sort(function (a, b) { return b.length - a.length; });
+    for (var r = 0; r < names.length; r += 1) {
+      var release = controls[names[r]] && controls[names[r]].release;
+      if (release && trimmed === release) {
+        return { kind: 'release', control: names[r], steps: 1 };
+      }
+    }
     var match = PRESS_RE.exec(trimmed);
     if (match) {
       return { kind: 'pointer', x: Number(match[2]), y: Number(match[3]), steps: parseDuration(match[4]), click: true };
@@ -169,13 +177,6 @@ const PANEL_SCRIPT = String.raw`
     match = WAIT_RE.exec(trimmed);
     if (match) {
       return { kind: 'wait', steps: parseDuration(match[2]) };
-    }
-    var names = Object.keys(controls).slice().sort(function (a, b) { return b.length - a.length; });
-    for (var r = 0; r < names.length; r += 1) {
-      var release = controls[names[r]] && controls[names[r]].release;
-      if (release && trimmed === release) {
-        return { kind: 'release', control: names[r], steps: 1 };
-      }
     }
     for (var i = 0; i < names.length; i += 1) {
       var name = names[i];
@@ -267,23 +268,31 @@ const PANEL_SCRIPT = String.raw`
 
   function settleReady() {
     if (!state.frameHello) return;
-    if (state.webglMissing) {
-      var missing = readyWaiters.splice(0);
-      missing.forEach(function (waiter) { waiter.reject(new Error(WEBGL_MISSING)); });
-      return;
-    }
-    if (state.loaded) {
-      var ready = readyWaiters.splice(0);
-      ready.forEach(function (waiter) { waiter.resolve(); });
-    }
+    var remaining = [];
+    readyWaiters.forEach(function (waiter) {
+      if (waiter.generation !== state.generation) {
+        waiter.reject(new Error('처음부터 다시 시작했어요.'));
+      } else if (state.webglMissing) {
+        waiter.reject(new Error(WEBGL_MISSING));
+      } else if (state.loaded || state.canvasSize.width > 0) {
+        waiter.resolve();
+      } else {
+        remaining.push(waiter);
+      }
+    });
+    readyWaiters = remaining;
   }
 
   function ensureReady() {
     if (state.webglMissing) return Promise.reject(new Error(WEBGL_MISSING));
-    if (state.frameHello && state.loaded) return Promise.resolve();
+    if (state.frameHello && (state.loaded || state.canvasSize.width > 0)) return Promise.resolve();
     return new Promise(function (resolve, reject) {
-      readyWaiters.push({ resolve: resolve, reject: reject });
+      readyWaiters.push({ resolve: resolve, reject: reject, generation: state.generation });
     });
+  }
+
+  function assertGeneration(generation) {
+    if (generation !== state.generation) throw new Error('처음부터 다시 시작했어요.');
   }
 
   function applyIframeSize() {
@@ -384,7 +393,7 @@ const PANEL_SCRIPT = String.raw`
     ].join('\t');
   }
 
-  function doSend(rawText) {
+  function doSend(rawText, generation) {
     var words = String(rawText == null ? '' : rawText).trim();
     clearError();
     if (state.lost) {
@@ -407,15 +416,18 @@ const PANEL_SCRIPT = String.raw`
       return Promise.reject(error);
     }
     return ensureReady().then(function () {
+      assertGeneration(generation);
       validatePoints(parsed.parts, state.canvasSize);
       return state.frozen ? null : freezeFrame();
     }).then(function () {
+      assertGeneration(generation);
       if (state.lost) throw new Error('화면이 사라짐');
       if (state.webglMissing) throw new Error(WEBGL_MISSING);
       var number = state.actions.length + 1;
       state.inFlightNumber = number;
       return requestFrame('action', { plan: { words: parsed.words, parts: parsed.parts } });
     }).then(function (result) {
+      assertGeneration(generation);
       state.inFlightNumber = null;
       if (!result || !result.ok) {
         var reason = result && result.error ? result.error : '동작을 보내지 못했어요.';
@@ -448,16 +460,22 @@ const PANEL_SCRIPT = String.raw`
       renderAll();
       return actionLine(record);
     }).catch(function (error) {
-      state.inFlightNumber = null;
-      if (error && error.message && error.message !== '화면이 사라짐' && error.message !== WEBGL_MISSING) {
-        if (!errorEl.textContent) showError(error.message);
+      if (generation === state.generation) {
+        state.inFlightNumber = null;
+        if (error && error.message && error.message !== '화면이 사라짐' && error.message !== WEBGL_MISSING) {
+          if (!errorEl.textContent) showError(error.message);
+        }
       }
       throw error;
     });
   }
 
   function sendAction(text) {
-    var task = state.queue.then(function () { return doSend(text); });
+    var generation = state.generation;
+    var task = state.queue.then(function () {
+      assertGeneration(generation);
+      return doSend(text, generation);
+    });
     state.queue = task.then(function () {}, function () {});
     return task;
   }
@@ -767,13 +785,20 @@ const PANEL_SCRIPT = String.raw`
   }
 
   function frameUrl() {
-    return new URL('../~step/', window.location.href).href;
+    var url = new URL('../~step/', window.location.href);
+    url.searchParams.set('run', String(state.generation));
+    return url.href;
   }
 
   function restartGame() {
     if (state.actions.length > 0 || state.lost) {
       state.archived.push({ id: state.archived.length + 1, record: currentRecord() });
     }
+    state.generation += 1;
+    state.queue = Promise.resolve();
+    readyWaiters.splice(0).forEach(function (waiter) {
+      waiter.reject(new Error('처음부터 다시 시작했어요.'));
+    });
     pendingReplies.forEach(function (entry, id) {
       window.clearTimeout(entry.timer);
       pendingReplies.delete(id);
@@ -809,6 +834,7 @@ const PANEL_SCRIPT = String.raw`
     if (event.origin !== window.location.origin) return;
     var message = event.data;
     if (!message || message.kind !== 'playroom-step') return;
+    if (String(message.run) !== String(state.generation)) return;
     if (message.type === 'hello') {
       state.frameHello = true;
       if (message.webgl === false) markWebglMissing();
@@ -996,19 +1022,169 @@ export function renderPlayPage({ meta, config, configError = null }) {
 `;
 }
 
-/** The folder's index.html with a base and our script before every other script. */
+const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
+
+function readTag(html, start) {
+  let quote = null;
+  for (let index = start + 1; index < html.length; index += 1) {
+    const char = html[index];
+    if (quote) {
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === '>') return { raw: html.slice(start, index + 1), end: index + 1 };
+  }
+  return null;
+}
+
+function scanHtml(html) {
+  const tokens = [];
+  let index = 0;
+  while (index < html.length) {
+    const start = html.indexOf('<', index);
+    if (start < 0) break;
+    if (html.startsWith('<!--', start)) {
+      const end = html.indexOf('-->', start + 4);
+      index = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    if (html.startsWith('<![CDATA[', start)) {
+      const end = html.indexOf(']]>', start + 9);
+      index = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    if (html[start + 1] === '!' || html[start + 1] === '?') {
+      const tag = readTag(html, start);
+      if (!tag) break;
+      if (/^<!doctype\b/i.test(tag.raw)) tokens.push({ name: '!doctype', ...tag, start });
+      index = tag.end;
+      continue;
+    }
+    const closing = html[start + 1] === '/';
+    const nameStart = start + (closing ? 2 : 1);
+    if (!/[A-Za-z]/.test(html[nameStart] ?? '')) {
+      index = start + 1;
+      continue;
+    }
+    let nameEnd = nameStart;
+    while (nameEnd < html.length && /[A-Za-z0-9:-]/.test(html[nameEnd])) nameEnd += 1;
+    const name = html.slice(nameStart, nameEnd).toLowerCase();
+    const tag = readTag(html, start);
+    if (!tag) break;
+    if (!closing) tokens.push({ name, raw: tag.raw, start, end: tag.end });
+    index = tag.end;
+    if (!closing && RAW_TEXT_TAGS.has(name) && !/\/\s*>$/.test(tag.raw)) {
+      if (name === 'plaintext') break;
+      const close = new RegExp(`</${name}\\b[^>]*>`, 'ig');
+      close.lastIndex = index;
+      const match = close.exec(html);
+      index = match ? match.index + match[0].length : html.length;
+    }
+  }
+  return tokens;
+}
+
+function findAttribute(raw, wanted) {
+  let index = 1;
+  while (index < raw.length && !/[\s/>]/.test(raw[index])) index += 1;
+  while (index < raw.length) {
+    while (index < raw.length && /\s/.test(raw[index])) index += 1;
+    if (index >= raw.length || raw[index] === '>' || raw[index] === '/') break;
+    const nameStart = index;
+    while (index < raw.length && !/[\s=/>]/.test(raw[index])) index += 1;
+    const name = raw.slice(nameStart, index).toLowerCase();
+    while (index < raw.length && /\s/.test(raw[index])) index += 1;
+    let value = null;
+    let valueStart = -1;
+    let valueEnd = -1;
+    if (raw[index] === '=') {
+      index += 1;
+      while (index < raw.length && /\s/.test(raw[index])) index += 1;
+      const quote = raw[index];
+      if (quote === '"' || quote === "'") {
+        valueStart = index;
+        index += 1;
+        const contentStart = index;
+        while (index < raw.length && raw[index] !== quote) index += 1;
+        value = raw.slice(contentStart, index);
+        if (index < raw.length) index += 1;
+        valueEnd = index;
+      } else {
+        valueStart = index;
+        while (index < raw.length && !/[\s>]/.test(raw[index])) index += 1;
+        valueEnd = index;
+        value = raw.slice(valueStart, valueEnd);
+      }
+    }
+    if (name === wanted.toLowerCase()) return { found: true, value, valueStart, valueEnd };
+  }
+  return { found: false };
+}
+
+function resolveBaseHref(href, id) {
+  const fallback = `/p/${id}/`;
+  if (!href) return fallback;
+  try {
+    const origin = 'https://example.test';
+    const resolved = new URL(href, `${origin}/p/${id}/`);
+    if (resolved.origin === origin) return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+    return resolved.href;
+  } catch {
+    return fallback;
+  }
+}
+
+/** The folder's index.html with our script before every other script and the right base. */
 export function renderStepPage(html, { id, config }) {
   const readyAfterMs = config?.readyAfterMs ?? PLAY_LIMITS.readyDefaultMs;
   const configForRuntime = scriptJson({ readyAfterMs, controls: config?.controls || {} });
   const source = STEP_RUNTIME.replace(/<\/script/gi, '<\\/script');
-  const injection =
-    `<base href="/p/${id}/">` +
-    `<script>(${source})(${configForRuntime});</script>`;
-  const head = /<head\b[^>]*>/i.exec(html);
-  if (head) return html.slice(0, head.index + head[0].length) + injection + html.slice(head.index + head[0].length);
-  const root = /<html\b[^>]*>/i.exec(html);
-  if (root) return html.slice(0, root.index + root[0].length) + `<head>${injection}</head>` + html.slice(root.index + root[0].length);
-  const doctype = /<!doctype\b[^>]*>/i.exec(html);
-  if (doctype) return html.slice(0, doctype.index + doctype[0].length) + `<head>${injection}</head>` + html.slice(doctype.index + doctype[0].length);
-  return `<head>${injection}</head>` + html;
+  const script = `<script>(${source})(${configForRuntime});</script>`;
+  const tokens = scanHtml(html);
+  const head = tokens.find((token) => token.name === 'head');
+  const root = tokens.find((token) => token.name === 'html');
+  const doctype = tokens.find((token) => token.name === '!doctype');
+  let baseToken = null;
+  let baseHref = null;
+  for (const token of tokens) {
+    if (token.name !== 'base') continue;
+    const href = findAttribute(token.raw, 'href');
+    if (href.found) {
+      baseToken = token;
+      baseHref = href;
+      break;
+    }
+  }
+  const edits = [];
+  if (baseToken) {
+    const resolved = resolveBaseHref(baseHref.value ?? '', id);
+    const replacement = baseHref.valueStart >= 0
+      ? `${baseToken.raw.slice(0, baseHref.valueStart)}"${escapeHtml(resolved)}"${baseToken.raw.slice(baseHref.valueEnd)}`
+      : `<base href="${escapeHtml(resolved)}">`;
+    edits.push({ start: baseToken.start, end: baseToken.end, text: replacement });
+  }
+  const injection = (baseToken ? '' : `<base href="/p/${id}/">`) + script;
+  let insertAt;
+  let wrapped = injection;
+  if (head) {
+    insertAt = head.end;
+  } else if (root) {
+    insertAt = root.end;
+    wrapped = `<head>${injection}</head>`;
+  } else if (doctype) {
+    insertAt = doctype.end;
+    wrapped = `<head>${injection}</head>`;
+  } else {
+    insertAt = 0;
+    wrapped = `<head>${injection}</head>`;
+  }
+  edits.push({ start: insertAt, end: insertAt, text: wrapped });
+  edits.sort((a, b) => b.start - a.start || b.end - a.end);
+  let output = html;
+  for (const edit of edits) output = output.slice(0, edit.start) + edit.text + output.slice(edit.end);
+  return output;
 }

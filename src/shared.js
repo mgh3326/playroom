@@ -137,11 +137,14 @@ const word = (value, where) => {
 export function checkPlayConfig(value) {
   if (!isObject(value)) throw new PlayConfigError('must be a JSON object');
   onlyFields(value, ['readyAfterMs', 'controls'], 'playroom-play.json');
-  const readyAfterMs = value.readyAfterMs ?? PLAY_LIMITS.readyDefaultMs;
+  const readyAfterMs = value.readyAfterMs === undefined ? PLAY_LIMITS.readyDefaultMs : value.readyAfterMs;
   if (!Number.isInteger(readyAfterMs) || readyAfterMs < 0 || readyAfterMs > PLAY_LIMITS.readyAfterMs) {
     throw new PlayConfigError(`readyAfterMs: must be a whole number from 0 to ${PLAY_LIMITS.readyAfterMs}`);
   }
   const controls = {};
+  const putControl = (name, spec) => {
+    Object.defineProperty(controls, name, { value: spec, enumerable: true, writable: true, configurable: true });
+  };
   if (value.controls !== undefined) {
     if (!isObject(value.controls)) throw new PlayConfigError('controls: must be an object');
     for (const [name, spec] of Object.entries(value.controls)) {
@@ -153,7 +156,7 @@ export function checkPlayConfig(value) {
       const kind = kinds[0];
       onlyFields(spec, [kind, ...(kind === 'wheel' ? ['release'] : [])], `control "${name}"`);
       if (kind === 'hold') {
-        controls[name] = { hold: point(spec.hold, `control "${name}".hold`) };
+        putControl(name, { hold: point(spec.hold, `control "${name}".hold`) });
         continue;
       }
       const wheel = spec.wheel;
@@ -174,7 +177,7 @@ export function checkPlayConfig(value) {
       if (PLAY_BUILTINS.includes(release) || release === name) {
         throw new PlayConfigError(`control "${name}".release: must be its own word or phrase`);
       }
-      controls[name] = { wheel: { centre, radius, startAngle }, release };
+      putControl(name, { wheel: { centre, radius, startAngle }, release });
     }
     const names = Object.keys(controls);
     const releases = new Map();

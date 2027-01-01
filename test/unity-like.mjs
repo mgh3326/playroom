@@ -62,7 +62,7 @@ const PLAY_CONFIG = {
   },
 };
 
-function playIndex({ responsive = false, bigCanvas = false } = {}) {
+function playIndex({ responsive = false, bigCanvas = false, baseHref = null } = {}) {
   const width = bigCanvas ? 500 : 160;
   const height = bigCanvas ? 500 : 90;
   const style = responsive
@@ -72,6 +72,7 @@ function playIndex({ responsive = false, bigCanvas = false } = {}) {
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+${baseHref ? `<base href="${baseHref}">` : ''}
 <title>play test page</title>
 <style>${style}</style>
 </head>
@@ -96,6 +97,8 @@ function playGame({
   preventPointer = false,
   eventPaint = false,
   bigCanvas = false,
+  clickPaintOnly = false,
+  lateStartMs = 0,
 } = {}) {
   return `(function () {
   'use strict';
@@ -125,7 +128,11 @@ function playGame({
     keyUps: 0,
     pointerActive: 0,
     pointerActiveMax: 0,
+    pointerFrames: 0,
+    keyFrames: 0,
     touchActiveMax: 0,
+    lastUpCapture: null,
+    bodyUpCapture: null,
     activePointers: {},
     activeKeys: {},
     pointerDownStamps: [],
@@ -253,6 +260,8 @@ function playGame({
 
   function present(stamp) {
     countFrame(stamp);
+    if (Object.keys(test.activePointers).length > 0) test.pointerFrames += 1;
+    if (Object.keys(test.activeKeys).length > 0) test.keyFrames += 1;
     if (test.flat) {
       drawFlat();
       visible.textContent = '보이는 글 ' + test.frames;
@@ -266,6 +275,10 @@ function playGame({
     visible.textContent = '보이는 글 ' + test.frames;
   }
 
+  var loop = function (stamp) {
+    present(stamp);
+    requestAnimationFrame(loop);
+  };
   if (${noRaf ? 'true' : 'false'}) {
     setTimeout(function () { present(performance.now()); }, 50);
     setInterval(function () { present(performance.now()); }, 120);
@@ -273,14 +286,13 @@ function playGame({
     (async function () {
       for (;;) {
         var stamp = await new Promise(function (resolve) { requestAnimationFrame(resolve); });
+        await Promise.resolve();
         present(stamp);
       }
     })();
+  } else if (${lateStartMs > 0 ? 'true' : 'false'}) {
+    setTimeout(function () { requestAnimationFrame(loop); }, ${Number(lateStartMs) || 0});
   } else {
-    var loop = function (stamp) {
-      present(stamp);
-      requestAnimationFrame(loop);
-    };
     requestAnimationFrame(loop);
   }
 
@@ -323,7 +335,9 @@ function playGame({
     test.pointerUpStamps.push(performance.now());
     test.pointerUpEventStamps.push(event.timeStamp);
     test.pointerUpCoords.push([event.clientX, event.clientY]);
-    paintOnEvent();
+    test.lastUpCapture = canvas.hasPointerCapture(event.pointerId);
+    test.bodyUpCapture = document.body.hasPointerCapture ? document.body.hasPointerCapture(event.pointerId) : false;
+    if (!${clickPaintOnly ? 'true' : 'false'}) paintOnEvent();
   });
   canvas.addEventListener('pointermove', function (event) {
     test.pointerMoves += 1;
@@ -347,7 +361,7 @@ function playGame({
   });
   canvas.addEventListener('mousedown', function () { test.mouseDowns += 1; });
   canvas.addEventListener('mouseup', function () { test.mouseUps += 1; });
-  canvas.addEventListener('click', function () { test.clicks += 1; });
+  canvas.addEventListener('click', function () { test.clicks += 1; paintOnEvent(); });
   canvas.addEventListener('keydown', function (event) {
     test.keyDowns += 1;
     test.activeKeys[event.key] = true;
@@ -357,7 +371,7 @@ function playGame({
     test.keyUps += 1;
     delete test.activeKeys[event.key];
     test.lastKeyUp = { key: event.key, code: event.code, keyCode: event.keyCode, t: performance.now(), eventStamp: event.timeStamp };
-    paintOnEvent();
+    if (!${clickPaintOnly ? 'true' : 'false'}) paintOnEvent();
   });
 })();
 `;
@@ -394,6 +408,8 @@ export async function writePlayBuild(dir, { readyAfterMs = 500, ...options } = {
   const config = { ...PLAY_CONFIG, readyAfterMs };
   const game = `${playGame(options)}${options.storage ? `\n${STORAGE_READER}` : ''}`;
   await writeFile(join(dir, 'index.html'), playIndex(options));
-  await writeFile(join(dir, 'game.js'), game);
+  const gameDir = options.baseHref ? join(dir, options.baseHref) : dir;
+  await mkdir(gameDir, { recursive: true });
+  await writeFile(join(gameDir, 'game.js'), game);
   await writeFile(join(dir, 'playroom-play.json'), `${JSON.stringify(config)}\n`);
 }

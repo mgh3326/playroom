@@ -124,10 +124,11 @@ In the bucket the notes are under `notes/`, apart from the folders, so removing 
 For a folder whose page is a game, `/p/<id>/~play/` adds an ordinary web panel
 outside the game picture. The panel loads `/p/<id>/~step/` in a frame: that is the
 folder's `index.html` with a `<base href="/p/<id>/">` and one script before every
-other script, so relative files still load from the folder root; `/p/<id>/~step/<path>`
-also aliases `/p/<id>/<path>` for code that resolves files against `location.href`.
-Both addresses obey the folder's expiry and refusals, and nothing is written to the
-bucket.
+other script, so relative files still load from the folder root; an existing first
+`<base href>` is resolved against the ordinary folder URL and preserved instead,
+and `/p/<id>/~step/<path>` aliases `/p/<id>/<path>` for code that resolves files
+against `location.href`. Both addresses obey the folder's expiry and refusals, and
+nothing is written to the bucket.
 Uploading a folder with a top-level `~play` or `~step` is refused. The ordinary
 `/p/<id>/` address answers exactly as it did before.
 
@@ -135,12 +136,13 @@ Uploading a folder with a top-level `~play` or `~step` is refused. The ordinary
 
 Loading runs in real time. The clock stops when someone presses **멈추고 시작**,
 or after `readyAfterMs` from `playroom-play.json` (3000 ms when the file is
-absent) has passed since the first frame was drawn or the page loaded, whichever
-came first. After that, time moves only in steps of
-1/60 second. In each step the timers due at that time run first, then the frame;
-`requestAnimationFrame` timestamps, `performance.now`, `Date.now()` and `new Date()`
-all use the same game clock. Network and decoding promises keep running normally.
-Sound is muted in this mode.
+absent) has passed since the first frame was drawn. For a page that draws without
+`requestAnimationFrame`, polling starts the countdown when the canvas first shows
+a non-flat picture, with a 60 s fallback from load for a page that never draws one.
+After that, time moves only in steps of 1/60 second. In each step the timers due at
+that time run first, then the frame; `requestAnimationFrame` timestamps,
+`performance.now`, `Date.now()` and `new Date()` all use the same game clock.
+Network and decoding promises keep running normally. Sound is muted in this mode.
 
 Actions are sent from one text box (Enter or **보내기**) or from the action
 buttons. Korean and English action words are accepted, with `초` or `s` for

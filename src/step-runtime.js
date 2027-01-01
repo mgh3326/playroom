@@ -16,12 +16,16 @@ export const STEP_RUNTIME = String.raw`
   var controls = CFG.controls || {};
   var readyAfterMs = typeof CFG.readyAfterMs === 'number' ? CFG.readyAfterMs : 3000;
   var STORE_PREFIX = '~step:';
+  var runMatch = /[?&]run=([^&#]*)/.exec(window.location.search || '');
+  var RUN_TOKEN = runMatch ? decodeURIComponent(runMatch[1]) : '';
   var pendingRaf = new Map();
   var nextRafId = 1;
   var rafNativeHandle = null;
   var timers = new Map();
   var nextTimerId = 1;
   var readyTimer = null;
+  var readyPoll = null;
+  var loadFallback = null;
   var firstFrameSeen = false;
   var mode = 'running';
   var frozen = false;
@@ -40,6 +44,7 @@ export const STEP_RUNTIME = String.raw`
   var hasShownPicture = false;
   var activePointers = new Map();
   var syntheticPointerIds = new Set();
+  var capturedPointers = new Map();
   var wheelStates = new Map();
   var nextFingerId = 1;
 
@@ -315,21 +320,39 @@ export const STEP_RUNTIME = String.raw`
     if (elementProto.setPointerCapture) {
       var originalSetCapture = elementProto.setPointerCapture;
       elementProto.setPointerCapture = function (pointerId) {
-        if (syntheticPointerIds.has(pointerId)) return;
+        if (syntheticPointerIds.has(pointerId)) {
+          var handles = capturedPointers.get(pointerId);
+          if (!handles) {
+            handles = new Set();
+            capturedPointers.set(pointerId, handles);
+          }
+          handles.add(this);
+          return;
+        }
         return originalSetCapture.call(this, pointerId);
       };
     }
     if (elementProto.releasePointerCapture) {
       var originalReleaseCapture = elementProto.releasePointerCapture;
       elementProto.releasePointerCapture = function (pointerId) {
-        if (syntheticPointerIds.has(pointerId)) return;
+        if (syntheticPointerIds.has(pointerId)) {
+          var handles = capturedPointers.get(pointerId);
+          if (handles) {
+            handles.delete(this);
+            if (!handles.size) capturedPointers.delete(pointerId);
+          }
+          return;
+        }
         return originalReleaseCapture.call(this, pointerId);
       };
     }
     if (elementProto.hasPointerCapture) {
       var originalHasCapture = elementProto.hasPointerCapture;
       elementProto.hasPointerCapture = function (pointerId) {
-        if (syntheticPointerIds.has(pointerId)) return activePointers.has(pointerId);
+        if (syntheticPointerIds.has(pointerId)) {
+          var handles = capturedPointers.get(pointerId);
+          return Boolean(handles && handles.has(this));
+        }
         return originalHasCapture.call(this, pointerId);
       };
     }
@@ -540,8 +563,20 @@ export const STEP_RUNTIME = String.raw`
     });
   }
 
+  function clearReadyWatchers() {
+    if (readyPoll !== null) {
+      realClearTimeout(readyPoll);
+      readyPoll = null;
+    }
+    if (loadFallback !== null) {
+      realClearTimeout(loadFallback);
+      loadFallback = null;
+    }
+  }
+
   function armReadyTimer() {
     if (mode !== 'running' || readyTimer !== null) return;
+    clearReadyWatchers();
     if (readyAfterMs <= 0) {
       stopClock();
       if (!checkShownOrLost()) postState({ png: encodeSnapshot() });
@@ -553,6 +588,29 @@ export const STEP_RUNTIME = String.raw`
       stopClock();
       if (!checkShownOrLost()) postState({ png: encodeSnapshot() });
     }, readyAfterMs);
+  }
+
+  function pollForFirstPicture() {
+    readyPoll = null;
+    if (mode !== 'running' || readyTimer !== null) return;
+    captureFrameSnapshot();
+    if (snapshotValid && !snapshotIsFlat()) {
+      hasShownPicture = true;
+      armReadyTimer();
+      return;
+    }
+    readyPoll = realSetTimeout(pollForFirstPicture, 100);
+  }
+
+  function startReadyFallback() {
+    if (mode !== 'running' || readyTimer !== null || readyPoll !== null || loadFallback !== null) return;
+    readyPoll = realSetTimeout(pollForFirstPicture, 100);
+    loadFallback = realSetTimeout(function () {
+      loadFallback = null;
+      if (mode !== 'running') return;
+      stopClock();
+      if (!checkShownOrLost()) postState({ png: encodeSnapshot() });
+    }, Math.max(60000, readyAfterMs));
   }
 
   async function drainMicrotasks() {
@@ -698,6 +756,7 @@ export const STEP_RUNTIME = String.raw`
       realClearTimeout(readyTimer);
       readyTimer = null;
     }
+    clearReadyWatchers();
     timers.forEach(function (timer) {
       if (timer.nativeId !== null) {
         realClearTimeout(timer.nativeId);
@@ -857,6 +916,7 @@ export const STEP_RUNTIME = String.raw`
       isPrimary: primary,
       mouse: primary,
       mouseCompatible: false,
+      clickCompatible: false,
       down: false,
       control: control || null
     };
@@ -873,6 +933,7 @@ export const STEP_RUNTIME = String.raw`
     var pointerOk = dispatchEventWithStamp(canvas, pointerEvent('pointerdown', finger, 1, 0.5));
     var touchOk = dispatchTouchEvent(canvas, 'touchstart', [finger], activeFingerList());
     finger.mouseCompatible = Boolean(finger.mouse && pointerOk && touchOk);
+    finger.clickCompatible = Boolean(finger.mouse && touchOk);
     if (finger.mouseCompatible) dispatchEventWithStamp(canvas, mouseEvent('mousedown', finger, 1));
   }
 
@@ -882,11 +943,9 @@ export const STEP_RUNTIME = String.raw`
     finger.y = y;
     updateClientPoint(finger);
     var canvas = finger.canvas;
-    var pointerOk = dispatchEventWithStamp(canvas, pointerEvent('pointermove', finger, 1, 0.5));
-    var touchOk = dispatchTouchEvent(canvas, 'touchmove', [finger], activeFingerList());
-    if (finger.mouseCompatible && pointerOk && touchOk) {
-      dispatchEventWithStamp(canvas, mouseEvent('mousemove', finger, 1));
-    }
+    dispatchEventWithStamp(canvas, pointerEvent('pointermove', finger, 1, 0.5));
+    dispatchTouchEvent(canvas, 'touchmove', [finger], activeFingerList());
+    if (finger.mouseCompatible) dispatchEventWithStamp(canvas, mouseEvent('mousemove', finger, 1));
   }
 
   function dispatchPointerUp(finger, click) {
@@ -895,11 +954,12 @@ export const STEP_RUNTIME = String.raw`
     updateClientPoint(finger);
     activePointers.delete(finger.id);
     finger.down = false;
-    var pointerOk = dispatchEventWithStamp(canvas, pointerEvent('pointerup', finger, 0, 0));
+    dispatchEventWithStamp(canvas, pointerEvent('pointerup', finger, 0, 0));
+    capturedPointers.delete(finger.pointerId);
     var touchOk = dispatchTouchEvent(canvas, 'touchend', [finger], activeFingerList());
-    if (finger.mouseCompatible && pointerOk && touchOk) {
-      dispatchEventWithStamp(canvas, mouseEvent('mouseup', finger, 0));
-      if (click) dispatchEventWithStamp(canvas, mouseEvent('click', finger, 0));
+    if (finger.mouseCompatible) dispatchEventWithStamp(canvas, mouseEvent('mouseup', finger, 0));
+    if (click && finger.clickCompatible && touchOk) {
+      dispatchEventWithStamp(canvas, mouseEvent('click', finger, 0));
     }
   }
 
@@ -1058,16 +1118,18 @@ export const STEP_RUNTIME = String.raw`
       if (part.finger) {
         dispatchPointerUp(part.finger, part.kind === 'drag' ? false : part.click !== false);
         part.finger = null;
+        return true;
       }
-      return;
+      return false;
     }
     if (part.kind === 'key') {
       if (part.canvas) dispatchKey(part.canvas, 'keyup', part.details);
-      return;
+      return true;
     }
     if (part.kind === 'wheel') {
       if (part.state) part.state.angle = part.targetAngle;
     }
+    return false;
   }
 
   function shownFractionPoint(control, key) {
@@ -1183,15 +1245,20 @@ export const STEP_RUNTIME = String.raw`
       for (var m = 0; m < prepared.length; m += 1) {
         if (k <= prepared[m].steps) movePart(prepared[m], k);
       }
-      for (var e = 0; e < prepared.length; e += 1) {
-        if (k === prepared[e].steps) endPart(prepared[e]);
-      }
       await drainMicrotasks();
       if (lost) break;
       var eligibleBelow = nextTimerId;
       await fireTimersUpTo(target, eligibleBelow);
       if (lost) break;
       await runStepFrame(target);
+      if (lost) break;
+      var released = false;
+      for (var e = 0; e < prepared.length; e += 1) {
+        if (k === prepared[e].steps && endPart(prepared[e])) released = true;
+      }
+      await drainMicrotasks();
+      if (lost || !released) continue;
+      if (k === totalSteps) await runStepFrame(target);
       if (lost) break;
     }
     checkShownOrLost();
@@ -1216,6 +1283,7 @@ export const STEP_RUNTIME = String.raw`
 
   function post(message) {
     try {
+      message.run = RUN_TOKEN;
       if (window.parent && window.parent !== window) window.parent.postMessage(message, '*');
     } catch (e) {}
   }
@@ -1326,7 +1394,7 @@ export const STEP_RUNTIME = String.raw`
   window.addEventListener('load', function () {
     muteAll();
     postState({ loaded: true });
-    armReadyTimer();
+    startReadyFallback();
   });
 
   post({ kind: 'playroom-step', type: 'hello', webgl: !webglMissing, readyAfterMs: readyAfterMs, storagePrefix: STORE_PREFIX });

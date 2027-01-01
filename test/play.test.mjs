@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { run as runCommand } from '../lib/commands.mjs';
+import { renderStepPage } from '../src/play-page.js';
 import { handle } from '../src/worker.js';
 import { PLAY_CONFIG_FILE, PlayConfigError, metaKey, parsePlayConfig } from '../src/shared.js';
 import { FakeBucket } from './fake-bucket.mjs';
@@ -104,6 +105,28 @@ test('the panel and step pages are generated without writing to the bucket', asy
   assert.deepEqual(bucket.log.slice(0, before.length), before);
 });
 
+test('the step transform preserves a base and finds the real head', () => {
+  const configFor = { readyAfterMs: 3000, controls: {} };
+  const withBase = renderStepPage('<!doctype html><html><head><base href="Build/"><script src="game.js"></script></head><body></body></html>', {
+    id: ID,
+    config: configFor,
+  });
+  assert.ok(withBase.includes(`<base href="/p/${ID}/Build/">`));
+  assert.ok(!withBase.includes(`<base href="/p/${ID}/">`));
+  assert.ok(withBase.indexOf('<script>(') < withBase.indexOf('<script src="game.js">'));
+
+  const comment = '<!doctype html><!-- <head> template --><html><head><script src="game.js"></script></head><body></body></html>';
+  const commentOut = renderStepPage(comment, { id: ID, config: configFor });
+  const runtimeAt = commentOut.indexOf('<script>(');
+  assert.ok(runtimeAt > commentOut.indexOf('-->'), commentOut.slice(0, 160));
+  assert.ok(runtimeAt < commentOut.indexOf('<script src="game.js">'));
+
+  const raw = '<!doctype html><script>var tag="<head>";</script><html><head><script src="game.js"></script></head><body></body></html>';
+  const rawOut = renderStepPage(raw, { id: ID, config: configFor });
+  assert.ok(rawOut.indexOf('<script>(') > rawOut.indexOf('</script>'));
+  assert.ok(rawOut.indexOf('<script>(') < rawOut.indexOf('<script src="game.js">'));
+});
+
 test('files under the step alias resolve to the folder file', async () => {
   const { ask } = setup();
   const direct = await snapshot(await ask(`/p/${ID}/ten.txt`));
@@ -178,7 +201,11 @@ test('play config checks hold, wheel, release and limits', () => {
     },
   });
   assert.deepEqual(parsePlayConfig('{}'), { readyAfterMs: 3000, controls: {} });
+  const proto = parsePlayConfig('{"controls":{"__proto__":{"hold":{"x":0.5,"y":0.5}}}}');
+  assert.deepEqual(Object.keys(proto.controls), ['__proto__']);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(proto.controls, '__proto__').value, { hold: { x: 0.5, y: 0.5 } });
   const bad = [
+    JSON.stringify({ readyAfterMs: null }),
     '[]',
     '{"unknown":1}',
     '{"readyAfterMs":-1}',

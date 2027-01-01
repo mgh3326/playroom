@@ -118,6 +118,10 @@ const frameState = () => inFrame(`({
   pointerMoves: w.__playTest.pointerMoves,
   pointerActive: w.__playTest.pointerActive,
   pointerActiveMax: w.__playTest.pointerActiveMax,
+  pointerFrames: w.__playTest.pointerFrames,
+  keyFrames: w.__playTest.keyFrames,
+  lastUpCapture: w.__playTest.lastUpCapture,
+  bodyUpCapture: w.__playTest.bodyUpCapture,
   touchActiveMax: w.__playTest.touchActiveMax,
   maxTouchesSeen: w.__playTest.maxTouchesSeen,
   touchStarts: w.__playTest.touchStarts,
@@ -763,6 +767,96 @@ test('a large HTML record shrinks the older pictures first without dropping them
   assert.ok(widths[0] > 100, JSON.stringify(widths));
   assert.ok(widths.every((width) => width > 100 && width <= 500), JSON.stringify(widths));
   assert.ok(widths.some((width) => width < 500), JSON.stringify(widths));
+});
+
+test('held input is polled on every step and one-step holds are seen', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('held-frames', { readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const beforeKey = await frameState();
+  const key = await send('키 W 0.5초');
+  assert.equal(key.ok, true, key.error);
+  const afterKey = await frameState();
+  assert.equal(afterKey.keyFrames - beforeKey.keyFrames, 30);
+
+  const beforePress = await frameState();
+  const press = await send('누르기 20,20 0.016초');
+  assert.equal(press.ok, true, press.error);
+  const afterPress = await frameState();
+  assert.equal(afterPress.pointerFrames - beforePress.pointerFrames, 1);
+  assert.equal(afterPress.lastUpCapture, true);
+  assert.equal(afterPress.bodyUpCapture, false);
+
+  const beforeDrag = await frameState();
+  const drag = await send('끌기 20,20에서 60,40 0.5초');
+  assert.equal(drag.ok, true, drag.error);
+  const afterDrag = await frameState();
+  assert.equal(afterDrag.pointerFrames - beforeDrag.pointerFrames, 30);
+});
+
+test('cancelling pointerdown suppresses mouse events but still sends click', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('cancel-pointer', { preventPointer: true, readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const before = await frameState();
+  const press = await send('누르기 20,20 0.3초');
+  assert.equal(press.ok, true, press.error);
+  const after = await frameState();
+  assert.equal(after.pointerDowns - before.pointerDowns, 1);
+  assert.equal(after.mouseDowns, before.mouseDowns);
+  assert.equal(after.mouseUps, before.mouseUps);
+  assert.equal(after.clicks - before.clicks, 1);
+});
+
+test('a slow loading game is not frozen before its first frame', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('late-start', { lateStartMs: 700, readyAfterMs: 300 });
+  await readyPanel(folder.panelUrl);
+  const state = await frameState();
+  assert.ok(state.frames > 0, `frames ${state.frames}`);
+  const before = await imageStats('#frame-before .shot-img');
+  assert.ok(before.opaque > 0 && before.colors >= 2, JSON.stringify(before));
+});
+
+test('an existing relative base href still loads the game from that base', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('base-href', { baseHref: 'Build/', readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const state = await inFrame(`({
+    frames: w.__playTest.frames,
+    baseURI: w.document.baseURI,
+    scripts: [...w.document.scripts].map((script) => script.getAttribute('src')).filter(Boolean)
+  })`);
+  assert.ok(state.frames > 0);
+  assert.equal(state.baseURI, `${base}/p/${folder.id}/Build/`);
+  assert.deepEqual(state.scripts, ['game.js']);
+});
+
+test('restart rejects queued actions and readiness waiters from the old run', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('restart-queue', { readyAfterMs: 400 });
+  await cdp.navigate(folder.panelUrl);
+  const queued = await cdp.evaluate(`(async () => {
+    const first = window.playroomPlay.send('기다리기 0.5초').then(() => ({ ok: true }), (error) => ({ ok: false, error: error.message }));
+    const second = window.playroomPlay.send('가속 0.5초').then(() => ({ ok: true }), (error) => ({ ok: false, error: error.message }));
+    document.getElementById('restart').click();
+    return await Promise.all([first, second]);
+  })()`);
+  assert.ok(queued.every((outcome) => outcome.ok === false), JSON.stringify(queued));
+  await waitInPage(`(() => {
+    const frame = document.querySelector('iframe');
+    return Boolean(frame && frame.contentWindow && frame.contentWindow.__playTest && document.getElementById('status').textContent.startsWith('멈춤'));
+  })()`);
+  assert.equal(await cdp.evaluate(`document.querySelectorAll('#history li').length`), 0);
+  const fresh = await send('기다리기 0.1초');
+  assert.equal(fresh.ok, true, fresh.error);
+  assert.match(fresh.line, /^1\t기다리기 0\.1초\t/);
+  assert.equal(await cdp.evaluate(`document.querySelectorAll('#history li').length`), 1);
+});
+
+test('a click handler picture is captured in the same action', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('click-paint', { drawOnce: true, eventPaint: true, clickPaintOnly: true, readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const press = await send('누르기 20,30 0.3초');
+  assert.equal(press.ok, true, press.error);
+  assert.match(press.line, /\t바뀜\t/);
+  const after = await imageStats('#frame-after .shot-img');
+  assert.ok(after.opaque > 0 && after.colors >= 2);
 });
 
 test('tracked audio contexts ignore resume calls', { skip: SKIP }, async () => {
