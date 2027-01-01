@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { promisify } from 'node:util';
+import { fileKey } from '../src/shared.js';
 import { run as runCommand } from '../lib/commands.mjs';
 import { handle } from '../src/worker.js';
 import { FakeBucket } from './fake-bucket.mjs';
@@ -24,10 +27,16 @@ let port;
 let base;
 let chrome;
 let cdp;
+let blockedImage;
 
-async function uploadPlayFolder(name, options) {
+async function uploadPlayFolder(name, options, size) {
   const dir = join(scratch, name);
   await writePlayBuild(dir, options);
+  if (size) {
+    const path = join(dir, 'playroom-play.json');
+    const config = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...config, size }));
+  }
   const out = [];
   const err = [];
   const code = await runCommand(['put', dir, '--title', '단계 놀이'], {
@@ -57,6 +66,10 @@ async function waitInPage(condition, timeout = 15000) {
 
 async function readyPanel(url) {
   await cdp.navigate(url);
+  await waitForFrozenGame();
+}
+
+async function waitForFrozenGame() {
   await waitInPage(`(() => {
     const frame = document.querySelector('iframe');
     const status = document.getElementById('status');
@@ -166,6 +179,11 @@ before(async () => {
   bucket = new FakeBucket();
   server = createServer(async (request, response) => {
     try {
+      if (request.url === '/pending-image') {
+        await blockedImage;
+        response.writeHead(404).end();
+        return;
+      }
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const headers = {};
@@ -484,7 +502,7 @@ test('records download offline with pictures and one line per action', { skip: S
   assert.equal(lines[4], '이 플레이는 동작과 동작 사이에 시간이 멈춰 있었습니다.');
   assert.match(lines[5], /^1\t기다리기 0\.5초\t0\.500\t/);
   assert.match(lines[5], /\t바뀜\tfirst memo$/);
-  assert.match(lines[6], /^2\t가속 0\.5초\t1\.000\t/);
+  assert.match(lines[6], /^2\t가속 0\.5초\t1\.017\t/);
 
   await cdp.send('Network.enable');
   await cdp.send('Network.emulateNetworkConditions', {
@@ -710,6 +728,49 @@ test('the iframe starts at the chosen 390x844 viewport for responsive pages', { 
   assert.equal(style.height, '844px');
 });
 
+for (const configured of [true, false]) {
+  test(`landscape from the first script via ${configured ? 'config' : 'button'}`, { skip: SKIP }, async () => {
+    const folder = await uploadPlayFolder('viewport', {
+      responsive: true, readyAfterMs: 150,
+    }, configured ? '844x390' : undefined);
+    await readyPanel(folder.panelUrl);
+    async function checkViewport(width, height) {
+      // The fixture copies innerWidth and innerHeight to its canvas once during startup.
+      assert.deepEqual(await inFrame(`[w.innerWidth, w.innerHeight, w.document.querySelector('canvas').width,
+        w.document.querySelector('canvas').height]`), [width, height, width, height]);
+      const action = await send('wait 0.1s');
+      assert.ok(action.ok, action.error);
+      const layout = await cdp.evaluate(`(async () => {
+        const game = document.getElementById('game').getBoundingClientRect();
+        const panel = document.getElementById('panel').getBoundingClientRect();
+        const shots = [...document.querySelectorAll('#shots img')];
+        await Promise.all(shots.map(img => img.decode()));
+        return {
+          panel: panel.width,
+          clear: panel.top >= game.bottom || panel.left >= game.right,
+          pictures: shots.map(img => [img.naturalWidth, img.naturalHeight, img.width, img.height])
+        };
+      })()`);
+      assert.deepEqual(layout, {
+        panel: 390, clear: true,
+        pictures: [[width, height, width, height], [width, height, width, height]],
+      });
+    }
+    async function choose(size) {
+      await cdp.evaluate(`document.querySelector('button[data-size="${size}"]').click()`);
+      await waitForFrozenGame();
+      assert.equal(await cdp.evaluate("document.querySelectorAll('#history li').length"), 0);
+    }
+    if (!configured) {
+      await checkViewport(390, 844);
+      await choose('844x390');
+    }
+    await checkViewport(844, 390);
+    await choose('390x844');
+    await checkViewport(390, 844);
+  });
+}
+
 test('a game drawn from timers without requestAnimationFrame still freezes and keeps its picture', { skip: SKIP }, async () => {
   const folder = await uploadPlayFolder('no-raf', { noRaf: true, readyAfterMs: 400 });
   await readyPanel(folder.panelUrl);
@@ -884,3 +945,179 @@ test('tracked audio contexts ignore resume calls', { skip: SKIP }, async () => {
     await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: added.identifier });
   }
 });
+
+for (const [words, steps] of [
+  ['키 W 0.5초', 31],
+  ['누르기 20,20 0.016초', 2],
+  ['가속 0.5초 + 핸들 왼쪽 90도', 31],
+]) {
+  test(`each frame has its own step for ${words}`, { skip: SKIP }, async () => {
+    const folder = await uploadPlayFolder(`steps-${steps}-${words.length}`, { readyAfterMs: 100 });
+    await readyPanel(folder.panelUrl);
+    await inFrame(`w.requestAnimationFrame(function sample(time) {
+      (w.stamps ??= []).push(time);
+      w.requestAnimationFrame(sample);
+    })`);
+    const before = await frameState();
+    const action = await send(words);
+    assert.ok(action.ok, action.error);
+    const stamps = await inFrame('w.stamps');
+    assert.equal(stamps.length, steps);
+    assert.equal(new Set(stamps).size, steps);
+    assert.ok(Math.abs(Number(action.line.split('\t')[2]) - steps / 60) <= 0.0005);
+    for (const [index, stamp] of stamps.entries()) {
+      assert.ok(Math.abs(stamp - before.perf - (index + 1) * 1000 / 60) < 0.001);
+    }
+  });
+}
+
+for (const words of [
+  '키 W 0.5초 + 키 w 1초',
+  '핸들 오른쪽 90도 + 핸들 놓기',
+  '핸들 왼쪽 90도 + 핸들 오른쪽 45도',
+  'edge 오른쪽 90도',
+  'arc 오른쪽 180도',
+  'retained 오른쪽 180도',
+]) {
+  test(`refusal leaves time and input untouched for ${words}`, { skip: SKIP }, async () => {
+    const folder = await uploadPlayFolder('invalid-plan', { readyAfterMs: 100 });
+    const key = fileKey(folder.id, 'playroom-play.json');
+    const config = JSON.parse(bucket.objects.get(key));
+    config.controls.edge = { wheel: { centre: { x: 1, y: 0.5 }, radius: 0.2, startAngle: 0 } };
+    config.controls.arc = { wheel: { centre: { x: 0.95, y: 0.5 }, radius: 0.2, startAngle: -90 } };
+    config.controls.retained = { wheel: { ...config.controls.arc.wheel, startAngle: -180 } };
+    bucket.set(key, JSON.stringify(config));
+    await readyPanel(folder.panelUrl);
+    if (words.startsWith('retained')) assert.ok((await send('retained 오른쪽 90도')).ok);
+    const before = await frameState();
+    const result = await send(words);
+    assert.equal(result.ok, false, words);
+    assert.deepEqual(await frameState(), before);
+    if (words.startsWith('retained')) {
+      assert.ok((await send('retained 왼쪽 90도')).ok);
+      const [x, y] = (await frameState()).lastPointerMove;
+      assert.ok(Math.abs(x - 134) < 1 && Math.abs(y - 45) < 1);
+    } else {
+      const turn = await send('핸들 오른쪽 90도');
+      assert.ok(turn.ok, turn.error);
+      const [x, y] = (await frameState()).lastPointerMove;
+      assert.ok(Math.abs(x - 40) < 1 && Math.abs(y - 81) < 1);
+    }
+  });
+}
+
+test('a deep promise loop runs once per step', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('deep-loop', { readyAfterMs: 100 });
+  await readyPanel(folder.panelUrl);
+  await inFrame(`(() => {
+    w.iterations = 0;
+    w.lateFrames = 0;
+    w.requestAnimationFrame(async function loop(stamp) {
+      for (let i = 0; i < 1000; i++) await Promise.resolve();
+      w.iterations++;
+      if (w.performance.now() !== stamp) w.lateFrames++;
+      w.requestAnimationFrame(loop);
+    });
+  })()`);
+  assert.ok((await send('기다리기 1초')).ok);
+  assert.equal(await inFrame('w.iterations'), 60);
+  assert.equal(await inFrame('w.lateFrames'), 0);
+});
+
+test('restart replaces the game in browser history', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('history', { readyAfterMs: 100 });
+  await cdp.navigate('about:blank');
+  await readyPanel(folder.panelUrl);
+  const length = await cdp.evaluate('history.length');
+  await cdp.evaluate("document.getElementById('restart').click()");
+  await waitForFrozenGame();
+  assert.equal(await cdp.evaluate('history.length'), length);
+  const back = cdp.once('Page.frameNavigated');
+  await cdp.evaluate('setTimeout(() => history.back(), 0)');
+  assert.equal((await back).frame.url, 'about:blank');
+});
+
+test('an oversized HTML record shows an error instead of downloading', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('large-text', { readyAfterMs: 100 });
+  await readyPanel(folder.panelUrl);
+  assert.ok((await send('기다리기 0.1초')).ok);
+  await cdp.evaluate(`(() => {
+    const memo = document.querySelector('input[aria-label="동작 1 메모"]');
+    memo.value = 'x'.repeat(21000000);
+    memo.dispatchEvent(new Event('input'));
+    HTMLAnchorElement.prototype.click = () => { window.downloaded = true; };
+    document.getElementById('download-html').click();
+  })()`);
+  await waitInPage("window.downloaded || document.getElementById('error').textContent");
+  assert.equal(await cdp.evaluate('Boolean(window.downloaded)'), false);
+  assert.match(await cdp.evaluate("document.getElementById('error').textContent"), /20 ?MB/);
+});
+
+test('failed Chrome startup removes its profile', { skip: SKIP }, async () => {
+  const dir = await mkdtemp(join(scratch, 'startup-'));
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { launchChrome } from '${new URL('./browser.mjs', import.meta.url).href}';
+    await assert.rejects(launchChrome({ extraArgs: ['--version'] }));
+  `], { env: { TMPDIR: dir, CHROME: chromePath() } });
+  assert.deepEqual((await readdir(dir)).filter((name) => name.startsWith('playroom-chrome-')), []);
+});
+
+test('closed Chrome connections reject commands', { skip: SKIP, timeout: 5000 }, async () => {
+  const browser = await launchChrome();
+  await browser.close();
+  await assert.rejects(browser.cdp.send('Page.enable'), /closed/i);
+});
+
+for (const [mode, name] of [
+  ['load', 'early input sees the canvas and listeners installed on load'],
+  ['manual', 'manual freeze releases a waiting action without load'],
+  ['automatic', 'automatic freeze still waits for load before sending input'],
+]) {
+  test(name, { skip: SKIP }, async () => {
+    const manual = mode === 'manual';
+    const automatic = mode === 'automatic';
+    const folder = await uploadPlayFolder('loading', { readyAfterMs: automatic ? 0 : 60000 });
+    const gate = Promise.withResolvers();
+    blockedImage = gate.promise;
+    bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>
+      <canvas width="300" height="150"></canvas><img src="/pending-image">
+      <script>
+        const game = document.querySelector('canvas');
+        game.getContext('2d').fillRect(0, 0, 10, 10);
+        game.addEventListener('pointerdown', () => window.inputReadyState = document.readyState);
+        requestAnimationFrame(() => game.getContext('2d').fillRect(5, 5, 10, 10));
+        window.onload = () => {
+          game.height = 600;
+          game.getContext('2d').fillRect(0, 0, 10, 10);
+          game.addEventListener('pointerdown', () => window.pressed = true);
+        };
+      </script>`);
+    try {
+      await cdp.send('Page.navigate', { url: folder.panelUrl });
+      await waitInPage("document.querySelector('iframe').contentDocument.readyState === 'interactive' && document.querySelector('iframe').contentDocument.querySelector('canvas')");
+      if (automatic) await waitInPage("document.getElementById('status').textContent.startsWith('멈춤')");
+      await cdp.evaluate(`(() => {
+        window.playroomPlay.send('press 20,${manual ? 20 : 500} 0.016s').then(
+          () => window.answer = 'sent', error => window.answer = error.message);
+      })()`);
+      await cdp.evaluate(`new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+      })`);
+      assert.equal(await cdp.evaluate('window.answer ?? null'), null);
+      if (manual) {
+        await cdp.evaluate("document.getElementById('freeze').click()");
+        await waitInPage("document.getElementById('status').textContent.startsWith('멈춤')");
+        assert.equal(await inFrame('w.document.readyState'), 'interactive');
+      } else {
+        gate.resolve();
+      }
+      await waitInPage('window.answer');
+      assert.equal(await cdp.evaluate('window.answer'), 'sent');
+      assert.equal(await inFrame('w.inputReadyState'), manual ? 'interactive' : 'complete');
+      if (!manual) assert.equal(await inFrame('w.pressed'), true);
+    } finally {
+      gate.resolve();
+    }
+  });
+}

@@ -136,7 +136,11 @@ const word = (value, where) => {
 /** The checked playroom-play.json value, or throws PlayConfigError. */
 export function checkPlayConfig(value) {
   if (!isObject(value)) throw new PlayConfigError('must be a JSON object');
-  onlyFields(value, ['readyAfterMs', 'controls'], 'playroom-play.json');
+  onlyFields(value, ['readyAfterMs', 'size', 'controls'], 'playroom-play.json');
+  const size = value.size === undefined ? '390x844' : value.size;
+  if (size !== '390x844' && size !== '844x390') {
+    throw new PlayConfigError('size: expected "390x844" or "844x390"');
+  }
   const readyAfterMs = value.readyAfterMs === undefined ? PLAY_LIMITS.readyDefaultMs : value.readyAfterMs;
   if (!Number.isInteger(readyAfterMs) || readyAfterMs < 0 || readyAfterMs > PLAY_LIMITS.readyAfterMs) {
     throw new PlayConfigError(`readyAfterMs: must be a whole number from 0 to ${PLAY_LIMITS.readyAfterMs}`);
@@ -193,7 +197,7 @@ export function checkPlayConfig(value) {
       }
     }
   }
-  return { readyAfterMs, controls };
+  return { readyAfterMs, size, controls };
 }
 
 /** Reads JSON text, throwing PlayConfigError when it is not usable. */
