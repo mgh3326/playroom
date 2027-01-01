@@ -1011,14 +1011,17 @@ test('a deep promise loop runs once per step', { skip: SKIP }, async () => {
   await readyPanel(folder.panelUrl);
   await inFrame(`(() => {
     w.iterations = 0;
-    w.requestAnimationFrame(async function loop() {
-      for (let i = 0; i < 40; i++) await Promise.resolve();
+    w.lateFrames = 0;
+    w.requestAnimationFrame(async function loop(stamp) {
+      for (let i = 0; i < 1000; i++) await Promise.resolve();
       w.iterations++;
+      if (w.performance.now() !== stamp) w.lateFrames++;
       w.requestAnimationFrame(loop);
     });
   })()`);
   assert.ok((await send('기다리기 1초')).ok);
   assert.equal(await inFrame('w.iterations'), 60);
+  assert.equal(await inFrame('w.lateFrames'), 0);
 });
 
 test('restart replaces the game in browser history', { skip: SKIP }, async () => {
@@ -1066,9 +1069,15 @@ test('closed Chrome connections reject commands', { skip: SKIP, timeout: 5000 },
   await assert.rejects(browser.cdp.send('Page.enable'), /closed/i);
 });
 
-for (const manual of [false, true]) {
-  test(manual ? 'manual freeze releases a waiting action without load' : 'early input sees the canvas and listeners installed on load', { skip: SKIP }, async () => {
-    const folder = await uploadPlayFolder('loading', { readyAfterMs: 60000 });
+for (const [mode, name] of [
+  ['load', 'early input sees the canvas and listeners installed on load'],
+  ['manual', 'manual freeze releases a waiting action without load'],
+  ['automatic', 'automatic freeze still waits for load before sending input'],
+]) {
+  test(name, { skip: SKIP }, async () => {
+    const manual = mode === 'manual';
+    const automatic = mode === 'automatic';
+    const folder = await uploadPlayFolder('loading', { readyAfterMs: automatic ? 0 : 60000 });
     const gate = Promise.withResolvers();
     blockedImage = gate.promise;
     bucket.set(fileKey(folder.id, 'index.html'), `<!doctype html>
@@ -1076,6 +1085,8 @@ for (const manual of [false, true]) {
       <script>
         const game = document.querySelector('canvas');
         game.getContext('2d').fillRect(0, 0, 10, 10);
+        game.addEventListener('pointerdown', () => window.inputReadyState = document.readyState);
+        requestAnimationFrame(() => game.getContext('2d').fillRect(5, 5, 10, 10));
         window.onload = () => {
           game.height = 600;
           game.getContext('2d').fillRect(0, 0, 10, 10);
@@ -1085,6 +1096,7 @@ for (const manual of [false, true]) {
     try {
       await cdp.send('Page.navigate', { url: folder.panelUrl });
       await waitInPage("document.querySelector('iframe').contentDocument.readyState === 'interactive' && document.querySelector('iframe').contentDocument.querySelector('canvas')");
+      if (automatic) await waitInPage("document.getElementById('status').textContent.startsWith('멈춤')");
       await cdp.evaluate(`(() => {
         window.playroomPlay.send('press 20,${manual ? 20 : 500} 0.016s').then(
           () => window.answer = 'sent', error => window.answer = error.message);
@@ -1102,6 +1114,7 @@ for (const manual of [false, true]) {
       }
       await waitInPage('window.answer');
       assert.equal(await cdp.evaluate('window.answer'), 'sent');
+      assert.equal(await inFrame('w.inputReadyState'), manual ? 'interactive' : 'complete');
       if (!manual) assert.equal(await inFrame('w.pressed'), true);
     } finally {
       gate.resolve();

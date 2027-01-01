@@ -613,8 +613,27 @@ export const STEP_RUNTIME = String.raw`
     }, Math.max(60000, readyAfterMs));
   }
 
-  async function drainMicrotasks() {
-    for (var turn = 0; turn < 200; turn += 1) await Promise.resolve();
+  // The browser drains promises between native event listeners. Run a frame
+  // callback in the first listener and resume in the second, so its picture is
+  // captured in the same task even when the game chains many awaits.
+  var checkpoints = new MessageChannel();
+  var pendingCheckpoints = [];
+  checkpoints.port1.onmessage = function () {
+    var job = pendingCheckpoints[0];
+    if (job.callback) {
+      var callback = job.callback;
+      try { callback(job.stamp); } catch (error) { reportErrorAsync(error); }
+    }
+  };
+  checkpoints.port1.addEventListener('message', function () {
+    pendingCheckpoints.shift().resolve();
+  });
+
+  function microtaskCheckpoint(callback, stamp) {
+    return new Promise(function (resolve) {
+      pendingCheckpoints.push({ callback: callback, stamp: stamp, resolve: resolve });
+      checkpoints.port2.postMessage(null);
+    });
   }
 
   function requestAnimationFrameWrapped(callback) {
@@ -717,7 +736,7 @@ export const STEP_RUNTIME = String.raw`
       if (timer.kind === 'timeout') timers.delete(bestId);
       else timer.due += timer.delay;
       try { timer.callback.apply(window, timer.args); } catch (error) { reportErrorAsync(error); }
-      await drainMicrotasks();
+      await microtaskCheckpoint();
     }
   }
 
@@ -1216,10 +1235,8 @@ export const STEP_RUNTIME = String.raw`
       var callback = entries[i][1];
       if (!pendingRaf.has(id)) continue;
       pendingRaf.delete(id);
-      try { callback(stamp); } catch (error) { reportErrorAsync(error); }
-      await drainMicrotasks();
+      await microtaskCheckpoint(callback, stamp);
     }
-    await drainMicrotasks();
     captureFrameSnapshot();
   }
 
@@ -1245,7 +1262,7 @@ export const STEP_RUNTIME = String.raw`
     }
     virtualPerf = frozenBasePerf + (stepCount * 1000) / 60;
     for (var s = 0; s < prepared.length; s += 1) startPart(prepared[s], 0);
-    await drainMicrotasks();
+    await microtaskCheckpoint();
     for (var k = 1; k <= totalSteps; k += 1) {
       stepCount += 1;
       virtualPerf = frozenBasePerf + (stepCount * 1000) / 60;
@@ -1253,7 +1270,7 @@ export const STEP_RUNTIME = String.raw`
       for (var m = 0; m < prepared.length; m += 1) {
         if (k <= prepared[m].steps) movePart(prepared[m], k);
       }
-      await drainMicrotasks();
+      await microtaskCheckpoint();
       if (lost) break;
       var eligibleBelow = nextTimerId;
       await fireTimersUpTo(target, eligibleBelow);
@@ -1263,7 +1280,7 @@ export const STEP_RUNTIME = String.raw`
       for (var e = 0; e < prepared.length; e += 1) {
         if (k === prepared[e].steps) endPart(prepared[e]);
       }
-      await drainMicrotasks();
+      await microtaskCheckpoint();
       if (lost) break;
     }
     checkShownOrLost();

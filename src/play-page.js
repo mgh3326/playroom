@@ -62,6 +62,7 @@ const PANEL_SCRIPT = String.raw`
     canvasSize: { width: 0, height: 0 },
     gameSize: { width: 0, height: 0 },
     frozen: false,
+    manuallyFrozen: false,
     loaded: false,
     frameHello: false,
     webglMissing: false,
@@ -268,7 +269,7 @@ const PANEL_SCRIPT = String.raw`
   }
 
   function isReady(manual) {
-    return state.frameHello && (state.loaded || state.frozen || (manual && state.canvasSize.width > 0));
+    return state.frameHello && (state.loaded || state.manuallyFrozen || (manual && state.canvasSize.width > 0));
   }
 
   function settleReady() {
@@ -383,6 +384,11 @@ const PANEL_SCRIPT = String.raw`
     return ensureReady(manual).then(function () {
       if (state.frozen && state.lastPng) return null;
       return requestFrame('freeze').then(applyFrozenResult);
+    }).then(function () {
+      if (manual) {
+        state.manuallyFrozen = true;
+        settleReady();
+      }
     });
   }
 
@@ -825,6 +831,7 @@ const PANEL_SCRIPT = String.raw`
     state.canvasSize = { width: 0, height: 0 };
     state.gameSize = { width: 0, height: 0 };
     state.frozen = false;
+    state.manuallyFrozen = false;
     state.loaded = false;
     state.frameHello = false;
     state.webglMissing = false;
