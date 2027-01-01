@@ -124,16 +124,19 @@ In the bucket the notes are under `notes/`, apart from the folders, so removing 
 For a folder whose page is a game, `/p/<id>/~play/` adds an ordinary web panel
 outside the game picture. The panel loads `/p/<id>/~step/` in a frame: that is the
 folder's `index.html` with a `<base href="/p/<id>/">` and one script before every
-other script, so relative files still load from the folder root. Both addresses
-obey the folder's expiry and refusals, and nothing is written to the bucket.
+other script, so relative files still load from the folder root; `/p/<id>/~step/<path>`
+also aliases `/p/<id>/<path>` for code that resolves files against `location.href`.
+Both addresses obey the folder's expiry and refusals, and nothing is written to the
+bucket.
 Uploading a folder with a top-level `~play` or `~step` is refused. The ordinary
 `/p/<id>/` address answers exactly as it did before.
 
 ### Clock and input
 
 Loading runs in real time. The clock stops when someone presses **멈추고 시작**,
-or after the first frame is drawn plus `readyAfterMs` from `playroom-play.json`
-(3000 ms when the file is absent). After that, time moves only in steps of
+or after `readyAfterMs` from `playroom-play.json` (3000 ms when the file is
+absent) has passed since the first frame was drawn or the page loaded, whichever
+came first. After that, time moves only in steps of
 1/60 second. In each step the timers due at that time run first, then the frame;
 `requestAnimationFrame` timestamps, `performance.now`, `Date.now()` and `new Date()`
 all use the same game clock. Network and decoding promises keep running normally.
@@ -191,14 +194,15 @@ wrong types are refused.
 - `readyAfterMs`: optional whole number of milliseconds from 0 to 60000; default 3000.
 - `controls`: optional object. Each control name is a word or phrase used in actions.
   - `hold`: `{ "x": 0..1, "y": 0..1 }`, a point as fractions of the canvas's shown width and height.
-  - `wheel`: `centre` (`{ "x": 0..1, "y": 0..1 }` fractions of the canvas), `radius` (fraction of the canvas's shorter side, above 0 and at most 1), and `startAngle` (degrees, increasing clockwise from the right on screen). `left`/`왼쪽` decreases the angle and `right`/`오른쪽` increases it. The finger goes down at the start angle, follows the arc over the steps and stays down until its release word is sent.
+  - `wheel`: `centre` (`{ "x": 0..1, "y": 0..1 }` fractions of the canvas), `radius` (fraction of the canvas's shorter side, above 0 and at most 1), and `startAngle` (degrees, increasing clockwise from the right on screen). `left`/`왼쪽` decreases the angle and `right`/`오른쪽` increases it. The finger goes down at the start angle, follows the arc over the steps and stays down until its release word is sent; after a release, the next turn starts at `startAngle` again.
   - `release`: optional word or phrase for a wheel; default `<control name> 놓기`. A release must not collide with a built-in action or another control name.
 - Colour/centre keyword aliases accepted for compatibility: `center` for `centre`, and `start`/`start_angle` for `startAngle`.
 
 ### Panel, records and saves
 
-Choose the portrait panel: the panel is 390 px wide, matching a 390×844 target,
-and the game iframe keeps its full reported size (no scaling). The panel shows a
+Choose the portrait panel: the panel is 390 px wide, matching a 390×844 target.
+The game iframe starts at that 390×844 viewport and grows only when the canvas
+itself is larger, keeping the game's full size without scaling. The panel shows a
 status line (`멈춤 · 게임 시간 12.5초 · 동작 14번`), action buttons, the text box,
 the before and after pictures side by side as ordinary `<img>` elements with
 pixel coordinate marks along all four edges, the visible page text plus an

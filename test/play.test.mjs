@@ -104,6 +104,17 @@ test('the panel and step pages are generated without writing to the bucket', asy
   assert.deepEqual(bucket.log.slice(0, before.length), before);
 });
 
+test('files under the step alias resolve to the folder file', async () => {
+  const { ask } = setup();
+  const direct = await snapshot(await ask(`/p/${ID}/ten.txt`));
+  const alias = await snapshot(await ask(`/p/${ID}/~step/ten.txt`));
+  assert.deepEqual(alias, direct);
+  assert.deepEqual(await snapshot(await ask(`/p/${ID}/~step/ten.txt`, { method: 'HEAD' })), await snapshot(await ask(`/p/${ID}/ten.txt`, { method: 'HEAD' })));
+  assert.equal((await ask(`/p/${ID}/~step/nope.txt`)).status, 404);
+  const expired = await snapshot(await ask(`/p/${ID}/~step/ten.txt`, { now: Date.parse(EXPIRES) }));
+  assert.equal(expired.status, 410);
+});
+
 test('HEAD returns the new page headers with no body', async () => {
   const { ask } = setup();
   for (const path of [`/p/${ID}/~play/`, `/p/${ID}/~step/`]) {

@@ -24,6 +24,7 @@ const PANEL_SCRIPT = String.raw`
   var controls = config.controls || {};
   var STEPS_PER_SECOND = 60;
   var MAX_RECORD_BYTES = 20000000;
+  var INITIAL_VIEWPORT = { width: 390, height: 844 };
   var TRANSPARENT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
   var WEBGL_MISSING = 'WebGL을 쓸 수 없어요. 이 브라우저에서는 게임 화면을 만들 수 없어요.';
   var SENTENCE = '이 플레이는 동작과 동작 사이에 시간이 멈춰 있었습니다.';
@@ -287,8 +288,8 @@ const PANEL_SCRIPT = String.raw`
 
   function applyIframeSize() {
     if (state.gameSize.width > 0 && state.gameSize.height > 0) {
-      iframe.style.width = state.gameSize.width + 'px';
-      iframe.style.height = state.gameSize.height + 'px';
+      iframe.style.width = Math.max(INITIAL_VIEWPORT.width, state.gameSize.width) + 'px';
+      iframe.style.height = Math.max(INITIAL_VIEWPORT.height, state.gameSize.height) + 'px';
     }
   }
 
@@ -318,6 +319,7 @@ const PANEL_SCRIPT = String.raw`
     };
     state.frozen = true;
     pendingReplies.forEach(function (entry, id) {
+      if (entry.type === 'action') return;
       window.clearTimeout(entry.timer);
       pendingReplies.delete(id);
       entry.reject(new Error('화면이 사라짐'));
@@ -725,22 +727,27 @@ const PANEL_SCRIPT = String.raw`
     var copy = cloneRecord(record);
     var html = buildHtmlRecord(copy);
     var size = function (text) { return new TextEncoder().encode(text).length; };
+    var count = copy.actions.length;
     var index = 0;
     copy.actions.forEach(function (action) { action.reduced = false; });
     function step() {
-      if (size(html) <= MAX_RECORD_BYTES) return Promise.resolve(html);
-      while (index < copy.actions.length && copy.actions[index].reduced) index += 1;
-      if (index >= copy.actions.length) return Promise.resolve(html);
-      var action = copy.actions[index];
-      return Promise.all([shrinkPng(action.before), shrinkPng(action.after)]).then(function (pair) {
-        action.before = pair[0];
-        action.after = pair[1];
-        action.width = Math.max(1, Math.round((action.width || 1) * 0.7));
-        action.height = Math.max(1, Math.round((action.height || 1) * 0.7));
-        if (action.width <= 1 && action.height <= 1) action.reduced = true;
-        html = buildHtmlRecord(copy);
-        return step();
-      });
+      if (size(html) <= MAX_RECORD_BYTES || !count) return Promise.resolve(html);
+      for (var tries = 0; tries < count; tries += 1) {
+        if (index >= count) index = 0;
+        var action = copy.actions[index];
+        index = (index + 1) % count;
+        if (action.reduced) continue;
+        return Promise.all([shrinkPng(action.before), shrinkPng(action.after)]).then(function (pair) {
+          action.before = pair[0];
+          action.after = pair[1];
+          action.width = Math.max(1, Math.round((action.width || 1) * 0.7));
+          action.height = Math.max(1, Math.round((action.height || 1) * 0.7));
+          if (action.width <= 1 && action.height <= 1) action.reduced = true;
+          html = buildHtmlRecord(copy);
+          return step();
+        });
+      }
+      return Promise.resolve(html);
     }
     return step();
   }
@@ -883,7 +890,7 @@ const PANEL_STYLE = `
 html, body { margin: 0; padding: 0; }
 body { font: 14px/1.4 system-ui, sans-serif; background: #f6f6f6; color: #111; }
 #game-wrap { width: fit-content; line-height: 0; background: #111; }
-#game { border: 0; display: block; background: #111; }
+#game { border: 0; display: block; background: #111; width: 390px; height: 844px; }
 #panel { width: 390px; max-width: 100%; padding: 8px; background: #fff; color: #111; }
 #panel h2 { font-size: 13px; margin: 8px 0 3px; }
 #status { font-weight: 700; margin: 0 0 4px; }

@@ -1,5 +1,5 @@
 // Writes a folder shaped like a Unity web build: a loader, and brotli packed
-// framework, data and wasm, all reached by relative paths.
+// framework, data and wasm, all reached by relative paths, plus small play-mode test pages.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
@@ -51,22 +51,6 @@ export async function writeUnityLikeBuild(dir) {
   await writeFile(join(dir, 'Build/demo.wasm.br'), brotliCompressSync(WASM));
 }
 
-const PLAY_INDEX = `<!doctype html>
-<html lang="ko">
-<head>
-<meta charset="utf-8">
-<title>play test page</title>
-<style>html,body{margin:0;padding:0}canvas{display:block;width:160px;height:90px}</style>
-</head>
-<body>
-<canvas id="game-canvas" width="160" height="90"></canvas>
-<p id="visible">보이는 글 0</p>
-<audio id="tone"></audio>
-<script src="game.js"></script>
-</body>
-</html>
-`;
-
 const PLAY_CONFIG = {
   readyAfterMs: 500,
   controls: {
@@ -78,7 +62,41 @@ const PLAY_CONFIG = {
   },
 };
 
-function playGame({ webgl = false, storage = false } = {}) {
+function playIndex({ responsive = false, bigCanvas = false } = {}) {
+  const width = bigCanvas ? 500 : 160;
+  const height = bigCanvas ? 500 : 90;
+  const style = responsive
+    ? 'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}'
+    : `html,body{margin:0;padding:0}canvas{display:block;width:${width}px;height:${height}px}`;
+  return `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>play test page</title>
+<style>${style}</style>
+</head>
+<body>
+<canvas id="game-canvas" width="${width}" height="${height}"></canvas>
+<p id="visible">보이는 글 0</p>
+<audio id="tone"></audio>
+<script src="game.js"></script>
+</body>
+</html>
+`;
+}
+
+function playGame({
+  webgl = false,
+  storage = false,
+  promiseLoop = false,
+  noRaf = false,
+  responsive = false,
+  drawOnce = false,
+  preventTouch = false,
+  preventPointer = false,
+  eventPaint = false,
+  bigCanvas = false,
+} = {}) {
   return `(function () {
   'use strict';
   var canvas = document.getElementById('game-canvas');
@@ -89,6 +107,7 @@ function playGame({ webgl = false, storage = false } = {}) {
     lastFrameStamp: null,
     lastDate: null,
     lastPerf: null,
+    drawCount: 0,
     timerTicks: 0,
     intervalTicks: 0,
     lastTimerDate: null,
@@ -101,6 +120,7 @@ function playGame({ webgl = false, storage = false } = {}) {
     touchMoves: 0,
     mouseDowns: 0,
     mouseUps: 0,
+    clicks: 0,
     keyDowns: 0,
     keyUps: 0,
     pointerActive: 0,
@@ -109,6 +129,9 @@ function playGame({ webgl = false, storage = false } = {}) {
     activePointers: {},
     activeKeys: {},
     pointerDownStamps: [],
+    pointerUpStamps: [],
+    pointerDownEventStamps: [],
+    pointerUpEventStamps: [],
     pointerDownCoords: [],
     pointerUpCoords: [],
     lastPointerMove: null,
@@ -116,6 +139,8 @@ function playGame({ webgl = false, storage = false } = {}) {
     lastKeyUp: null,
     lastTouchStamp: null,
     maxTouchesSeen: 0,
+    pointerCaptures: 0,
+    pointerCaptureErrors: 0,
     storageValue: null,
     audioMuted: false,
     flat: false
@@ -126,6 +151,11 @@ function playGame({ webgl = false, storage = false } = {}) {
   };
 
   window.playroomWords = function () { return '게임 단어'; };
+
+  if (${responsive ? 'true' : 'false'}) {
+    canvas.width = window.innerWidth || 160;
+    canvas.height = window.innerHeight || 90;
+  }
 
   var context;
   var gl = null;
@@ -161,46 +191,98 @@ function playGame({ webgl = false, storage = false } = {}) {
     } catch (error) {}
   }
 
-  function draw(stamp) {
+  function countFrame(stamp) {
     test.frames += 1;
     if (test.firstFrameStamp === null) test.firstFrameStamp = stamp;
     test.lastFrameStamp = stamp;
     test.lastDate = Date.now();
     test.lastPerf = performance.now();
-    var step = test.frames % 60;
-    if (test.flat) {
-      if (gl) {
-        gl.disable(gl.SCISSOR_TEST);
-        gl.clearColor(0.5, 0.5, 0.5, 1);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-      } else if (context) {
-        context.fillStyle = '#f7f7f7';
-        context.fillRect(0, 0, 160, 90);
+  }
+
+  function drawFlat() {
+    if (gl) {
+      gl.disable(gl.SCISSOR_TEST);
+      gl.clearColor(0.5, 0.5, 0.5, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    } else if (context) {
+      context.fillStyle = '#f7f7f7';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    test.drawCount += 1;
+  }
+
+  function drawNormal() {
+    var step = test.frames % 61;
+    if (${bigCanvas ? 'true' : 'false'}) {
+      var image = context.createImageData(canvas.width, canvas.height);
+      var pixels = image.data;
+      var seed = 123456789;
+      for (var index = 0; index < pixels.length; index += 4) {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        pixels[index] = seed & 255;
+        pixels[index + 1] = (seed >>> 8) & 255;
+        pixels[index + 2] = (seed >>> 16) & 255;
+        pixels[index + 3] = 255;
       }
-      visible.textContent = '보이는 글 ' + test.frames;
-      requestAnimationFrame(draw);
+      context.putImageData(image, 0, 0);
+      test.drawCount += 1;
       return;
     }
     if (gl) {
+      var width = Math.max(1, Math.floor(canvas.width / 2));
+      var height = canvas.height;
       gl.enable(gl.SCISSOR_TEST);
-      gl.scissor(0, 0, 80, 90);
+      gl.scissor(0, 0, width, height);
       gl.clearColor(0.15 + step / 200, 0.25, 0.55, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.scissor(80, 0, 80, 90);
+      gl.scissor(width, 0, canvas.width - width, height);
       gl.clearColor(0.85, 0.25 + step / 150, 0.15, 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
     } else if (context) {
       context.fillStyle = '#f7f7f7';
-      context.fillRect(0, 0, 160, 90);
+      context.fillRect(0, 0, canvas.width, canvas.height);
       context.fillStyle = '#c33';
-      context.fillRect(step * 2, 20, 24, 50);
+      var w = canvas.width;
+      var h = canvas.height;
+      context.fillRect((step * 2) % Math.max(1, w - 24), Math.round(h * 0.2), Math.max(1, Math.round(w * 0.15)), Math.round(h * 0.55));
       context.fillStyle = '#36c';
-      context.fillRect(150 - step * 2, 10, 12, 24);
+      context.fillRect(Math.max(0, w - 12 - ((step * 2) % Math.max(1, w - 12))), Math.round(h * 0.1), Math.max(1, Math.round(w * 0.075)), Math.round(h * 0.27));
     }
-    visible.textContent = '보이는 글 ' + test.frames;
-    requestAnimationFrame(draw);
+    test.drawCount += 1;
   }
-  requestAnimationFrame(draw);
+
+  function present(stamp) {
+    countFrame(stamp);
+    if (test.flat) {
+      drawFlat();
+      visible.textContent = '보이는 글 ' + test.frames;
+      return;
+    }
+    if (${drawOnce ? 'true' : 'false'} && test.drawCount > 0) {
+      visible.textContent = '보이는 글 ' + test.frames;
+      return;
+    }
+    drawNormal();
+    visible.textContent = '보이는 글 ' + test.frames;
+  }
+
+  if (${noRaf ? 'true' : 'false'}) {
+    setTimeout(function () { present(performance.now()); }, 50);
+    setInterval(function () { present(performance.now()); }, 120);
+  } else if (${promiseLoop ? 'true' : 'false'}) {
+    (async function () {
+      for (;;) {
+        var stamp = await new Promise(function (resolve) { requestAnimationFrame(resolve); });
+        present(stamp);
+      }
+    })();
+  } else {
+    var loop = function (stamp) {
+      present(stamp);
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
 
   function tick() {
     test.timerTicks += 1;
@@ -211,22 +293,37 @@ function playGame({ webgl = false, storage = false } = {}) {
   setTimeout(tick, 100);
   setInterval(function () { test.intervalTicks += 1; }, 250);
 
-  function pointerStamp(event) {
-    return { x: event.clientX, y: event.clientY, t: performance.now(), id: event.pointerId };
+  function paintOnEvent() {
+    if (!${eventPaint ? 'true' : 'false'} || !context) return;
+    context.fillStyle = '#0a0';
+    context.fillRect(20, 20, 40, 24);
+    test.drawCount += 1;
   }
+
   canvas.addEventListener('pointerdown', function (event) {
     test.pointerDowns += 1;
     test.activePointers[event.pointerId] = true;
     test.pointerActive = Object.keys(test.activePointers).length;
     test.pointerActiveMax = Math.max(test.pointerActiveMax, test.pointerActive);
     test.pointerDownStamps.push(performance.now());
+    test.pointerDownEventStamps.push(event.timeStamp);
     test.pointerDownCoords.push([event.clientX, event.clientY]);
+    try {
+      canvas.setPointerCapture(event.pointerId);
+      test.pointerCaptures += 1;
+    } catch (error) {
+      test.pointerCaptureErrors += 1;
+    }
+    if (${preventPointer ? 'true' : 'false'}) event.preventDefault();
   });
   canvas.addEventListener('pointerup', function (event) {
     test.pointerUps += 1;
     delete test.activePointers[event.pointerId];
     test.pointerActive = Object.keys(test.activePointers).length;
+    test.pointerUpStamps.push(performance.now());
+    test.pointerUpEventStamps.push(event.timeStamp);
     test.pointerUpCoords.push([event.clientX, event.clientY]);
+    paintOnEvent();
   });
   canvas.addEventListener('pointermove', function (event) {
     test.pointerMoves += 1;
@@ -237,6 +334,7 @@ function playGame({ webgl = false, storage = false } = {}) {
     test.maxTouchesSeen = Math.max(test.maxTouchesSeen, event.touches.length);
     test.touchActiveMax = Math.max(test.touchActiveMax, event.touches.length);
     test.lastTouchStamp = performance.now();
+    if (${preventTouch ? 'true' : 'false'}) event.preventDefault();
   });
   canvas.addEventListener('touchmove', function (event) {
     test.touchMoves += 1;
@@ -245,18 +343,21 @@ function playGame({ webgl = false, storage = false } = {}) {
   canvas.addEventListener('touchend', function (event) {
     test.touchEnds += 1;
     test.lastTouchStamp = performance.now();
+    if (${preventTouch ? 'true' : 'false'}) event.preventDefault();
   });
   canvas.addEventListener('mousedown', function () { test.mouseDowns += 1; });
   canvas.addEventListener('mouseup', function () { test.mouseUps += 1; });
+  canvas.addEventListener('click', function () { test.clicks += 1; });
   canvas.addEventListener('keydown', function (event) {
     test.keyDowns += 1;
     test.activeKeys[event.key] = true;
-    test.lastKeyDown = { key: event.key, code: event.code, keyCode: event.keyCode, t: performance.now() };
+    test.lastKeyDown = { key: event.key, code: event.code, keyCode: event.keyCode, t: performance.now(), eventStamp: event.timeStamp };
   });
   canvas.addEventListener('keyup', function (event) {
     test.keyUps += 1;
     delete test.activeKeys[event.key];
-    test.lastKeyUp = { key: event.key, code: event.code, keyCode: event.keyCode, t: performance.now() };
+    test.lastKeyUp = { key: event.key, code: event.code, keyCode: event.keyCode, t: performance.now(), eventStamp: event.timeStamp };
+    paintOnEvent();
   });
 })();
 `;
@@ -287,12 +388,12 @@ window.__playTest.readStores = function () {
 };
 `;
 
-/** Writes a small animated test page with touch, key and clock counters. */
-export async function writePlayBuild(dir, { webgl = false, storage = false, readyAfterMs = 500 } = {}) {
+/** Writes a small test page with animation, touch/key counters and clock probes. */
+export async function writePlayBuild(dir, { readyAfterMs = 500, ...options } = {}) {
   await mkdir(dir, { recursive: true });
   const config = { ...PLAY_CONFIG, readyAfterMs };
-  const game = `${playGame({ webgl, storage })}${storage ? `\n${STORAGE_READER}` : ''}`;
-  await writeFile(join(dir, 'index.html'), PLAY_INDEX);
+  const game = `${playGame(options)}${options.storage ? `\n${STORAGE_READER}` : ''}`;
+  await writeFile(join(dir, 'index.html'), playIndex(options));
   await writeFile(join(dir, 'game.js'), game);
   await writeFile(join(dir, 'playroom-play.json'), `${JSON.stringify(config)}\n`);
 }

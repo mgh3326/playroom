@@ -82,6 +82,29 @@ async function send(text) {
   })()`);
 }
 
+async function imageStats(selector) {
+  return cdp.evaluate(`(async () => {
+    const img = document.querySelector(${JSON.stringify(selector)});
+    if (!img) return { missing: true };
+    const image = new Image();
+    image.src = img.src;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    const colors = new Set();
+    let opaque = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 0) opaque += 1;
+      if (colors.size < 12) colors.add(data[i] + ',' + data[i + 1] + ',' + data[i + 2] + ',' + data[i + 3]);
+    }
+    return { width: image.naturalWidth, height: image.naturalHeight, opaque, colors: colors.size, source: img.src.slice(0, 22) };
+  })()`);
+}
+
 const frameState = () => inFrame(`({
   frames: w.__playTest.frames,
   timerTicks: w.__playTest.timerTicks,
@@ -97,10 +120,19 @@ const frameState = () => inFrame(`({
   pointerActiveMax: w.__playTest.pointerActiveMax,
   touchActiveMax: w.__playTest.touchActiveMax,
   maxTouchesSeen: w.__playTest.maxTouchesSeen,
+  touchStarts: w.__playTest.touchStarts,
   pointerDownStamps: w.__playTest.pointerDownStamps,
+  pointerUpStamps: w.__playTest.pointerUpStamps,
+  pointerDownEventStamps: w.__playTest.pointerDownEventStamps,
+  pointerUpEventStamps: w.__playTest.pointerUpEventStamps,
   pointerDownCoords: w.__playTest.pointerDownCoords,
   pointerUpCoords: w.__playTest.pointerUpCoords,
+  pointerCaptures: w.__playTest.pointerCaptures,
+  pointerCaptureErrors: w.__playTest.pointerCaptureErrors,
   lastPointerMove: w.__playTest.lastPointerMove,
+  mouseDowns: w.__playTest.mouseDowns,
+  mouseUps: w.__playTest.mouseUps,
+  clicks: w.__playTest.clicks,
   keyDowns: w.__playTest.keyDowns,
   keyUps: w.__playTest.keyUps,
   activeKeys: Object.keys(w.__playTest.activeKeys),
@@ -188,6 +220,12 @@ test('the clock waits, steps exactly, and sends two fingers then leaves one down
   assert.ok(Math.abs(afterWait.perf - beforeWait.perf - 1000) < 0.001, `${afterWait.perf - beforeWait.perf}`);
   assert.equal(await inFrame(`w.document.getElementById('tone').muted`), true);
   assert.ok(Math.abs(afterWait.stamp - beforeWait.perf - 1000) < 0.001, `${afterWait.stamp - beforeWait.perf}`);
+  const dateSubclass = await inFrame(`(() => {
+    class Stamp extends w.Date { stamp() { return this.getTime(); } }
+    const value = new Stamp();
+    return { isDate: value instanceof w.Date, hasStamp: typeof value.stamp === 'function', near: Math.abs(value.stamp() - w.Date.now()) <= 1 };
+  })()`);
+  assert.deepEqual(dateSubclass, { isDate: true, hasStamp: true, near: true });
   assert.ok(afterWait.timerTicks > beforeWait.timerTicks, 'setTimeout did not advance in step mode');
   assert.equal(wait.line.split('\t').length, 7);
   assert.match(wait.line, /^1\t기다리기 1초\t1\.000\t/);
@@ -217,9 +255,14 @@ test('the clock waits, steps exactly, and sends two fingers then leaves one down
   const downStamps = afterCombo.pointerDownStamps.slice(-2);
   assert.equal(downStamps[0], downStamps[1], 'two fingers go down at the same step');
   const downCoords = afterCombo.pointerDownCoords.slice(-2);
+  const wheelStart = downCoords[1];
   assert.ok(downCoords.every(([x, y]) => x >= 0 && x <= 160 && y >= 0 && y <= 90), JSON.stringify(downCoords));
   assert.equal(downCoords[0][0], 120);
   assert.ok(Math.abs(downCoords[1][0] - 53.5) < 1);
+  assert.equal(afterCombo.pointerCaptureErrors, 0);
+  assert.ok(afterCombo.pointerCaptures > beforeCombo.pointerCaptures);
+  const downEventStamps = afterCombo.pointerDownEventStamps.slice(-2);
+  assert.equal(downEventStamps[0], downEventStamps[1], 'two fingers share the virtual down time');
   assert.ok(afterCombo.pointerMoves > beforeCombo.pointerMoves, 'wheel turn did not move along the arc');
 
   const beforeKey = await frameState();
@@ -232,6 +275,7 @@ test('the clock waits, steps exactly, and sends two fingers then leaves one down
   assert.equal(afterKey.lastKeyDown.key, 'w');
   assert.equal(afterKey.lastKeyDown.code, 'KeyW');
   assert.equal(afterKey.lastKeyDown.keyCode, 87);
+  assert.ok(Math.abs(afterKey.lastKeyUp.eventStamp - afterKey.lastKeyDown.eventStamp - 500) < 0.001, 'keyup timeStamp is the end of the hold');
 
   const beforeDrag = await frameState();
   const drag = await send('끌기 20,30에서 100,60 0.5초');
@@ -241,12 +285,26 @@ test('the clock waits, steps exactly, and sends two fingers then leaves one down
   assert.ok(afterDrag.pointerMoves > beforeDrag.pointerMoves);
   assert.deepEqual(afterDrag.lastPointerMove, [100, 60]);
   assert.deepEqual(afterDrag.pointerUpCoords.at(-1), [100, 60]);
+  assert.ok(Math.abs(afterDrag.pointerUpEventStamps.at(-1) - afterDrag.pointerDownEventStamps.at(-1) - 500) < 0.001, 'drag timeStamps span the hold');
   assert.equal(afterDrag.pointerActive, 1, 'the held wheel stays down until its release');
+
+  const beforePress = await frameState();
+  const press = await send('누르기 20,30 0.3초');
+  assert.equal(press.ok, true, press.error);
+  const afterPress = await frameState();
+  assert.ok(Math.abs(afterPress.pointerDownEventStamps.at(-1) - beforePress.perf) < 0.001, 'pointerdown starts on the frozen clock');
+  assert.ok(Math.abs(afterPress.pointerUpEventStamps.at(-1) - afterPress.pointerDownEventStamps.at(-1) - 300) < 0.001, 'pointerup is 0.3 s after pointerdown');
+
   const release = await send('핸들 놓기');
   assert.equal(release.ok, true, release.error);
   const afterRelease = await frameState();
   assert.equal(afterRelease.pointerActive, 0);
-  assert.equal(afterRelease.pointerUps - beforeDrag.pointerUps, 2);
+  assert.equal(afterRelease.pointerUps - beforeDrag.pointerUps, 3);
+  const secondTurn = await send('핸들 왼쪽 90도');
+  assert.equal(secondTurn.ok, true, secondTurn.error);
+  const afterSecondTurn = await frameState();
+  const secondWheelDown = afterSecondTurn.pointerDownCoords.at(-1);
+  assert.ok(Math.abs(secondWheelDown[0] - wheelStart[0]) < 0.001 && Math.abs(secondWheelDown[1] - wheelStart[1]) < 0.001, 'a released wheel starts from its start angle again');
 });
 
 test('the stop button stops a running clock', { skip: SKIP }, async () => {
@@ -360,16 +418,29 @@ test('WebGL pictures are taken in the frame task and a lost context shows the no
   assert.match(lostRecord, /화면이 사라짐\t동작 1번\t로딩 후/);
 });
 
-test('a flat picture after a shown one stops actions and says the screen vanished', { skip: SKIP }, async () => {
+test('a flat picture after a shown one keeps that action and stops further ones', { skip: SKIP }, async () => {
   const folder = await uploadPlayFolder('flat', { readyAfterMs: 400 });
   await readyPanel(folder.panelUrl);
   assert.equal((await send('기다리기 0.5초')).ok, true);
   await inFrame(`w.__playTest.makeFlat()`);
   const result = await send('기다리기 0.1초');
-  assert.equal(result.ok, false);
-  assert.match(result.error, /화면이 사라짐/);
+  assert.equal(result.ok, true, result.error);
+  assert.match(result.line, /^2\t기다리기 0\.1초\t/);
   assert.equal(await cdp.evaluate(`document.getElementById('status').textContent`), '화면이 사라짐');
   assert.match(await cdp.evaluate(`document.getElementById('loss-info').textContent`), /동작 2번 · 로딩 후/);
+  assert.equal(await cdp.evaluate(`document.querySelectorAll('#history li').length`), 2);
+  const dir = await freshDownloadDir('flat');
+  await cdp.evaluate(`document.getElementById('download-text').click()`);
+  const path = await waitForFile(dir, 'playroom-record.txt');
+  const text = await readFile(path, 'utf8');
+  assert.match(text, /^2\t기다리기 0\.1초\t/m);
+  assert.match(text, /화면이 사라짐\t동작 2번\t로딩 후/);
+  const stopped = await frameState();
+  const refused = await send('기다리기 0.5초');
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /화면이 사라짐/);
+  const afterRefused = await frameState();
+  assert.equal(afterRefused.frames, stopped.frames);
 });
 
 test('records download offline with pictures and one line per action', { skip: SKIP }, async () => {
@@ -499,6 +570,23 @@ test('step-mode saves stay apart from normal-page saves in both directions', { s
   assert.equal(panelNative.normalLocal, 'normal');
   assert.equal(panelNative.stepLocal, 'step');
   assert.equal(await inFrame(`w.localStorage.getItem('probe')`), 'step');
+  const inherited = await inFrame(`(() => {
+    try {
+      return {
+        hasProbe: w.localStorage.hasOwnProperty('probe'),
+        hasMissing: w.localStorage.hasOwnProperty('missing'),
+        toStringType: typeof w.localStorage.toString,
+        text: String(w.localStorage)
+      };
+    } catch (error) {
+      return { error: error.message };
+    }
+  })()`);
+  assert.equal(inherited.error, undefined, inherited.error);
+  assert.equal(inherited.hasProbe, true);
+  assert.equal(inherited.hasMissing, false);
+  assert.equal(inherited.toStringType, 'function');
+  assert.equal(typeof inherited.text, 'string');
 
   const frameAssign = await inFrame(`(() => {
     w.localStorage.assigned = 'direct';
@@ -569,6 +657,135 @@ test('missing WebGL at the start shows a plain notice instead of an empty game',
     const result = await send('기다리기 1초');
     assert.equal(result.ok, false);
     assert.match(result.error, /WebGL/);
+  } finally {
+    await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: added.identifier });
+  }
+});
+
+test('a loop awaiting requestAnimationFrame advances once per step', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('promise-loop', { promiseLoop: true, readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const before = await frameState();
+  const wait = await send('기다리기 1초');
+  assert.equal(wait.ok, true, wait.error);
+  const after = await frameState();
+  assert.equal(after.frames - before.frames, 60);
+  assert.ok(Math.abs(after.perf - before.perf - 1000) < 0.001);
+  assert.match(wait.line, /\t바뀜\t/);
+});
+
+test('a WebGL canvas that stops redrawing keeps its picture and does not look lost', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('webgl-on-demand', { webgl: true, drawOnce: true, readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const before = await imageStats('#frame-before .shot-img');
+  assert.equal(before.width, 160);
+  assert.equal(before.height, 90);
+  assert.ok(before.opaque > 0 && before.colors >= 2, JSON.stringify(before));
+  const wait = await send('기다리기 0.5초');
+  assert.equal(wait.ok, true, wait.error);
+  assert.doesNotMatch(await cdp.evaluate(`document.getElementById('status').textContent`), /화면이 사라짐/);
+  assert.match(await cdp.evaluate(`document.getElementById('status').textContent`), /^멈춤/);
+  const after = await imageStats('#frame-after .shot-img');
+  assert.ok(after.opaque > 0 && after.colors >= 2, JSON.stringify(after));
+});
+
+test('the iframe starts at the chosen 390x844 viewport for responsive pages', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('responsive', { responsive: true, readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const size = await inFrame(`(() => {
+    const canvas = w.document.getElementById('game-canvas');
+    const rect = canvas.getBoundingClientRect();
+    return { innerW: w.innerWidth, innerH: w.innerHeight, canvasW: canvas.width, canvasH: canvas.height, rectW: rect.width, rectH: rect.height };
+  })()`);
+  assert.deepEqual(size, { innerW: 390, innerH: 844, canvasW: 390, canvasH: 844, rectW: 390, rectH: 844 });
+  const style = await cdp.evaluate(`(() => {
+    const frame = document.getElementById('game');
+    return { width: frame.style.width, height: frame.style.height };
+  })()`);
+  assert.equal(style.width, '390px');
+  assert.equal(style.height, '844px');
+});
+
+test('a game drawn from timers without requestAnimationFrame still freezes and keeps its picture', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('no-raf', { noRaf: true, readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const before = await imageStats('#frame-before .shot-img');
+  assert.ok(before.opaque > 0 && before.colors >= 2, JSON.stringify(before));
+  const wait = await send('기다리기 0.5초');
+  assert.equal(wait.ok, true, wait.error);
+  assert.match(wait.line, /\t바뀜\t/);
+  const after = await imageStats('#frame-after .shot-img');
+  assert.ok(after.opaque > 0 && after.colors >= 2, JSON.stringify(after));
+});
+
+test('cancelled touch events suppress compatibility mouse events and click', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('cancel-touch', { preventTouch: true, readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const before = await frameState();
+  const press = await send('누르기 20,20 0.3초');
+  assert.equal(press.ok, true, press.error);
+  const after = await frameState();
+  assert.equal(after.pointerDowns - before.pointerDowns, 1);
+  assert.equal(after.touchStarts - before.touchStarts, 1);
+  assert.equal(after.mouseDowns, before.mouseDowns);
+  assert.equal(after.mouseUps, before.mouseUps);
+  assert.equal(after.clicks, before.clicks);
+});
+
+test('releasing a pointer or key is visible in the after picture', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('event-paint', { drawOnce: true, eventPaint: true, readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  const press = await send('누르기 20,30 0.3초');
+  assert.equal(press.ok, true, press.error);
+  assert.match(press.line, /\t바뀜\t/);
+  const after = await imageStats('#frame-after .shot-img');
+  assert.ok(after.opaque > 0 && after.colors >= 2);
+});
+
+test('a large HTML record shrinks the older pictures first without dropping them', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('big-record', { bigCanvas: true, drawOnce: true, readyAfterMs: 400 });
+  await readyPanel(folder.panelUrl);
+  for (let index = 0; index < 12; index += 1) {
+    const action = await send('기다리기 0.1초');
+    assert.equal(action.ok, true, action.error);
+  }
+  const dir = await freshDownloadDir('big');
+  await cdp.evaluate(`document.getElementById('download-html').click()`);
+  const path = await waitForFile(dir, 'playroom-record.html', 30000);
+  const html = await readFile(path, 'utf8');
+  const bytes = Buffer.byteLength(html, 'utf8');
+  assert.ok(bytes <= 20_000_000, `record bytes ${bytes}`);
+  const widths = html
+    .split('<article>')
+    .slice(1)
+    .map((block) => Number((/<img [^>]*width="(\d+)"/.exec(block) || [])[1]));
+  assert.equal(widths.length, 12);
+  assert.ok(widths[0] > 100, JSON.stringify(widths));
+  assert.ok(widths.every((width) => width > 100 && width <= 500), JSON.stringify(widths));
+  assert.ok(widths.some((width) => width < 500), JSON.stringify(widths));
+});
+
+test('tracked audio contexts ignore resume calls', { skip: SKIP }, async () => {
+  const folder = await uploadPlayFolder('audio', { readyAfterMs: 400 });
+  const added = await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(() => {
+      class FakeAudioContext {
+        constructor() { this.state = 'suspended'; }
+        suspend() { this.state = 'suspended'; return Promise.resolve(); }
+        resume() { this.state = 'running'; return Promise.resolve(); }
+      }
+      Object.defineProperty(window, 'AudioContext', { configurable: true, writable: true, value: FakeAudioContext });
+    })();`,
+  });
+  try {
+    await readyPanel(folder.panelUrl);
+    const states = await inFrame(`(async () => {
+      const context = new w.AudioContext();
+      const before = context.state;
+      await context.resume();
+      return { before, after: context.state };
+    })()`);
+    assert.deepEqual(states, { before: 'suspended', after: 'suspended' });
   } finally {
     await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: added.identifier });
   }

@@ -195,7 +195,8 @@ export async function handle(request, env, clock = Date.now) {
     return html(request, renderStepPage(await stored.text(), { id, config: play.config }));
   }
 
-  const path = filePath(rest);
+  const fileRest = rest.startsWith('/~step/') ? rest.slice('/~step'.length) : rest;
+  const path = filePath(fileRest);
   const file = meta.files.find((entry) => entry.path === path);
   if (!file) return notFound(request);
 

@@ -39,6 +39,7 @@ export const STEP_RUNTIME = String.raw`
   var snapshotHeight = 0;
   var hasShownPicture = false;
   var activePointers = new Map();
+  var syntheticPointerIds = new Set();
   var wheelStates = new Map();
   var nextFingerId = 1;
 
@@ -104,7 +105,7 @@ export const STEP_RUNTIME = String.raw`
         }
         if (typeof prop === 'symbol') return undefined;
         var value = target.getItem(prop);
-        return value === null ? undefined : value;
+        return value === null ? Reflect.get(target, prop) : value;
       },
       set: function (target, prop, value) {
         target.setItem(prop, value);
@@ -250,6 +251,14 @@ export const STEP_RUNTIME = String.raw`
           var context = Reflect.construct(target, args, target);
           audioContexts.push(context);
           try {
+            Object.defineProperty(context, 'resume', {
+              configurable: true,
+              value: function () { return Promise.resolve(); }
+            });
+          } catch (e) {
+            try { context.resume = function () { return Promise.resolve(); }; } catch (e2) {}
+          }
+          try {
             var pending = context.suspend();
             if (pending && pending.catch) pending.catch(function () {});
           } catch (e) {}
@@ -287,6 +296,45 @@ export const STEP_RUNTIME = String.raw`
     webglMissing = true;
   }
 
+  try {
+    var originalGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, options) {
+      if (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') {
+        var next = {};
+        if (options && typeof options === 'object') {
+          for (var key in options) next[key] = options[key];
+        }
+        next.preserveDrawingBuffer = true;
+        return originalGetContext.call(this, type, next);
+      }
+      return originalGetContext.call(this, type, options);
+    };
+  } catch (e) {}
+  try {
+    var elementProto = Element.prototype;
+    if (elementProto.setPointerCapture) {
+      var originalSetCapture = elementProto.setPointerCapture;
+      elementProto.setPointerCapture = function (pointerId) {
+        if (syntheticPointerIds.has(pointerId)) return;
+        return originalSetCapture.call(this, pointerId);
+      };
+    }
+    if (elementProto.releasePointerCapture) {
+      var originalReleaseCapture = elementProto.releasePointerCapture;
+      elementProto.releasePointerCapture = function (pointerId) {
+        if (syntheticPointerIds.has(pointerId)) return;
+        return originalReleaseCapture.call(this, pointerId);
+      };
+    }
+    if (elementProto.hasPointerCapture) {
+      var originalHasCapture = elementProto.hasPointerCapture;
+      elementProto.hasPointerCapture = function (pointerId) {
+        if (syntheticPointerIds.has(pointerId)) return activePointers.has(pointerId);
+        return originalHasCapture.call(this, pointerId);
+      };
+    }
+  } catch (e) {}
+
   // ---- clock, owned from the first script.
 
   function perfNow() {
@@ -301,7 +349,9 @@ export const STEP_RUNTIME = String.raw`
 
   var PlayDate = new Proxy(RealDate, {
     construct: function (target, args, newTarget) {
-      if (args.length === 0) return Reflect.construct(target, [dateNowInteger()], target);
+      if (args.length === 0) {
+        return Reflect.construct(target, [dateNowInteger()], newTarget === PlayDate ? target : newTarget);
+      }
       return Reflect.construct(target, args, newTarget === PlayDate ? target : newTarget);
     },
     apply: function (target, thisArg, args) {
@@ -347,17 +397,20 @@ export const STEP_RUNTIME = String.raw`
     return { width: width, height: height, canvas: canvas, rect: rect };
   }
   function contentSize() {
-    var doc = document.documentElement;
-    var body = document.body;
-    var width = Math.max(doc ? doc.scrollWidth : 0, body ? body.scrollWidth : 0);
-    var height = Math.max(doc ? doc.scrollHeight : 0, body ? body.scrollHeight : 0);
     var canvas = getMainCanvas();
     if (canvas) {
       var rect = canvas.getBoundingClientRect();
-      width = Math.max(width, Math.ceil(rect.right + (window.scrollX || 0)));
-      height = Math.max(height, Math.ceil(rect.bottom + (window.scrollY || 0)));
+      return {
+        width: Math.max(1, Math.round(rect.width || canvas.width || 1)),
+        height: Math.max(1, Math.round(rect.height || canvas.height || 1))
+      };
     }
-    return { width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
+    var doc = document.documentElement;
+    var body = document.body;
+    return {
+      width: Math.max(1, Math.round(Math.max(doc ? doc.scrollWidth : 0, body ? body.scrollWidth : 0))),
+      height: Math.max(1, Math.round(Math.max(doc ? doc.scrollHeight : 0, body ? body.scrollHeight : 0)))
+    };
   }
 
   function sampleVariation() {
@@ -491,15 +544,19 @@ export const STEP_RUNTIME = String.raw`
     if (mode !== 'running' || readyTimer !== null) return;
     if (readyAfterMs <= 0) {
       stopClock();
-      postState({ png: encodeSnapshot() });
+      if (!checkShownOrLost()) postState({ png: encodeSnapshot() });
       return;
     }
     readyTimer = realSetTimeout(function () {
       readyTimer = null;
       if (mode !== 'running') return;
       stopClock();
-      postState({ png: encodeSnapshot() });
+      if (!checkShownOrLost()) postState({ png: encodeSnapshot() });
     }, readyAfterMs);
+  }
+
+  async function drainMicrotasks() {
+    for (var turn = 0; turn < 6; turn += 1) await Promise.resolve();
   }
 
   function requestAnimationFrameWrapped(callback) {
@@ -582,7 +639,7 @@ export const STEP_RUNTIME = String.raw`
     timers.delete(id);
   }
 
-  function fireTimersUpTo(target, eligibleBelow) {
+  async function fireTimersUpTo(target, eligibleBelow) {
     var guard = 0;
     while (guard < 20000 && !lost) {
       guard += 1;
@@ -602,6 +659,7 @@ export const STEP_RUNTIME = String.raw`
       if (timer.kind === 'timeout') timers.delete(bestId);
       else timer.due += timer.delay;
       try { timer.callback.apply(window, timer.args); } catch (error) { reportErrorAsync(error); }
+      await drainMicrotasks();
     }
   }
 
@@ -647,6 +705,8 @@ export const STEP_RUNTIME = String.raw`
       }
     });
     muteAll();
+    captureFrameSnapshot();
+    if (!hasShownPicture && snapshotValid && sampleVariation()) hasShownPicture = true;
   }
 
   // ---- real input events on the game canvas.
@@ -694,6 +754,11 @@ export const STEP_RUNTIME = String.raw`
     };
   }
 
+  function dispatchEventWithStamp(canvas, event) {
+    try { Object.defineProperty(event, 'timeStamp', { configurable: true, value: perfNow() }); } catch (e) {}
+    return canvas.dispatchEvent(event);
+  }
+
   function dispatchTouchEvent(canvas, type, changed, current) {
     var touches = [];
     var targetTouches = [];
@@ -724,7 +789,7 @@ export const STEP_RUNTIME = String.raw`
         Object.defineProperty(event, 'changedTouches', { value: changedTouches });
       } catch (e2) {}
     }
-    canvas.dispatchEvent(event);
+    return dispatchEventWithStamp(canvas, event);
   }
 
   function pointerEvent(type, finger, buttons, pressure) {
@@ -791,6 +856,7 @@ export const STEP_RUNTIME = String.raw`
       clientY: 0,
       isPrimary: primary,
       mouse: primary,
+      mouseCompatible: false,
       down: false,
       control: control || null
     };
@@ -799,13 +865,15 @@ export const STEP_RUNTIME = String.raw`
   function dispatchPointerDown(finger) {
     var canvas = getMainCanvas();
     if (!canvas) return;
+    syntheticPointerIds.add(finger.id);
     finger.canvas = canvas;
     updateClientPoint(finger);
     activePointers.set(finger.id, finger);
     finger.down = true;
-    canvas.dispatchEvent(pointerEvent('pointerdown', finger, 1, 0.5));
-    dispatchTouchEvent(canvas, 'touchstart', [finger], activeFingerList());
-    if (finger.mouse) canvas.dispatchEvent(mouseEvent('mousedown', finger, 1));
+    var pointerOk = dispatchEventWithStamp(canvas, pointerEvent('pointerdown', finger, 1, 0.5));
+    var touchOk = dispatchTouchEvent(canvas, 'touchstart', [finger], activeFingerList());
+    finger.mouseCompatible = Boolean(finger.mouse && pointerOk && touchOk);
+    if (finger.mouseCompatible) dispatchEventWithStamp(canvas, mouseEvent('mousedown', finger, 1));
   }
 
   function dispatchPointerMove(finger, x, y) {
@@ -814,9 +882,11 @@ export const STEP_RUNTIME = String.raw`
     finger.y = y;
     updateClientPoint(finger);
     var canvas = finger.canvas;
-    canvas.dispatchEvent(pointerEvent('pointermove', finger, 1, 0.5));
-    dispatchTouchEvent(canvas, 'touchmove', [finger], activeFingerList());
-    if (finger.mouse) canvas.dispatchEvent(mouseEvent('mousemove', finger, 1));
+    var pointerOk = dispatchEventWithStamp(canvas, pointerEvent('pointermove', finger, 1, 0.5));
+    var touchOk = dispatchTouchEvent(canvas, 'touchmove', [finger], activeFingerList());
+    if (finger.mouseCompatible && pointerOk && touchOk) {
+      dispatchEventWithStamp(canvas, mouseEvent('mousemove', finger, 1));
+    }
   }
 
   function dispatchPointerUp(finger, click) {
@@ -825,11 +895,11 @@ export const STEP_RUNTIME = String.raw`
     updateClientPoint(finger);
     activePointers.delete(finger.id);
     finger.down = false;
-    canvas.dispatchEvent(pointerEvent('pointerup', finger, 0, 0));
-    dispatchTouchEvent(canvas, 'touchend', [finger], activeFingerList());
-    if (finger.mouse) {
-      canvas.dispatchEvent(mouseEvent('mouseup', finger, 0));
-      if (click) canvas.dispatchEvent(mouseEvent('click', finger, 0));
+    var pointerOk = dispatchEventWithStamp(canvas, pointerEvent('pointerup', finger, 0, 0));
+    var touchOk = dispatchTouchEvent(canvas, 'touchend', [finger], activeFingerList());
+    if (finger.mouseCompatible && pointerOk && touchOk) {
+      dispatchEventWithStamp(canvas, mouseEvent('mouseup', finger, 0));
+      if (click) dispatchEventWithStamp(canvas, mouseEvent('click', finger, 0));
     }
   }
 
@@ -885,7 +955,7 @@ export const STEP_RUNTIME = String.raw`
       if (event.key !== details.key) Object.defineProperty(event, 'key', { value: details.key });
       if (event.code !== details.code) Object.defineProperty(event, 'code', { value: details.code });
     } catch (e) {}
-    canvas.dispatchEvent(event);
+    return dispatchEventWithStamp(canvas, event);
   }
 
   function wheelPoint(wheel, angle) {
@@ -922,7 +992,6 @@ export const STEP_RUNTIME = String.raw`
       var dragFinger = newFinger(part.fromX, part.fromY, null);
       part.finger = dragFinger;
       dispatchPointerDown(dragFinger);
-      if (part.steps === 1) dispatchPointerMove(dragFinger, part.toX, part.toY);
       return;
     }
     if (part.kind === 'hold') {
@@ -952,7 +1021,6 @@ export const STEP_RUNTIME = String.raw`
       }
       part.startAngle = state.angle;
       part.targetAngle = state.angle + part.direction * part.degrees;
-      if (part.steps === 1) moveWheel(part, part.targetAngle);
       return;
     }
     if (part.kind === 'release') {
@@ -962,20 +1030,24 @@ export const STEP_RUNTIME = String.raw`
         releaseState.down = false;
         releaseState.finger = null;
       }
+      if (releaseState) {
+        var releaseSpec = controls[part.control] && controls[part.control].wheel;
+        if (releaseSpec) releaseState.angle = releaseSpec.startAngle;
+      }
       return;
     }
   }
 
   function movePart(part, k) {
     if (part.kind === 'drag') {
-      var fraction = part.steps > 1 ? (k - 1) / (part.steps - 1) : 1;
+      var fraction = k / part.steps;
       var x = part.fromX + (part.toX - part.fromX) * fraction;
       var y = part.fromY + (part.toY - part.fromY) * fraction;
       dispatchPointerMove(part.finger, x, y);
       return;
     }
     if (part.kind === 'wheel') {
-      var share = part.steps > 1 ? (k - 1) / (part.steps - 1) : 1;
+      var share = k / part.steps;
       var angle = part.startAngle + (part.targetAngle - part.startAngle) * share;
       moveWheel(part, angle);
     }
@@ -1068,7 +1140,7 @@ export const STEP_RUNTIME = String.raw`
     return prepared;
   }
 
-  function runStepFrame(stamp) {
+  async function runStepFrame(stamp) {
     var entries = [];
     pendingRaf.forEach(function (callback, id) { entries.push([id, callback]); });
     for (var i = 0; i < entries.length; i += 1) {
@@ -1077,11 +1149,13 @@ export const STEP_RUNTIME = String.raw`
       if (!pendingRaf.has(id)) continue;
       pendingRaf.delete(id);
       try { callback(stamp); } catch (error) { reportErrorAsync(error); }
+      await drainMicrotasks();
     }
+    await drainMicrotasks();
     captureFrameSnapshot();
   }
 
-  function runAction(plan) {
+  async function runAction(plan) {
     if (lost) return { kind: 'playroom-step', type: 'actionDone', ok: false, error: '화면이 사라짐', lost: true };
     if (webglMissing) return { kind: 'playroom-step', type: 'actionDone', ok: false, error: 'WebGL을 쓸 수 없어요' };
     if (mode === 'running') stopClock();
@@ -1099,31 +1173,28 @@ export const STEP_RUNTIME = String.raw`
     for (var i = 0; i < prepared.length; i += 1) {
       if (prepared[i].steps > totalSteps) totalSteps = prepared[i].steps;
     }
-    var stepsRun = 0;
+    virtualPerf = frozenBasePerf + (stepCount * 1000) / 60;
+    for (var s = 0; s < prepared.length; s += 1) startPart(prepared[s], 0);
+    await drainMicrotasks();
     for (var k = 1; k <= totalSteps; k += 1) {
-      var eligibleBelow = nextTimerId;
       stepCount += 1;
       virtualPerf = frozenBasePerf + (stepCount * 1000) / 60;
       var target = virtualPerf;
-      for (var s = 0; s < prepared.length; s += 1) {
-        if (k === 1) startPart(prepared[s], k);
-      }
       for (var m = 0; m < prepared.length; m += 1) {
-        if (k >= 2 && k <= prepared[m].steps) movePart(prepared[m], k);
+        if (k <= prepared[m].steps) movePart(prepared[m], k);
       }
-      if (lost) break;
-      fireTimersUpTo(target, eligibleBelow);
-      if (lost) break;
-      runStepFrame(target);
-      stepsRun += 1;
       for (var e = 0; e < prepared.length; e += 1) {
         if (k === prepared[e].steps) endPart(prepared[e]);
       }
+      await drainMicrotasks();
+      if (lost) break;
+      var eligibleBelow = nextTimerId;
+      await fireTimersUpTo(target, eligibleBelow);
+      if (lost) break;
+      await runStepFrame(target);
       if (lost) break;
     }
-    if (checkShownOrLost()) {
-      // markLost already posted the lost state; the action keeps its record.
-    }
+    checkShownOrLost();
     var afterPng = encodeSnapshot();
     return {
       kind: 'playroom-step',
@@ -1230,10 +1301,21 @@ export const STEP_RUNTIME = String.raw`
       return;
     }
     if (data.type === 'action') {
-      var answer = runAction(data.plan || {});
-      answer.replyId = data.replyId;
-      post(answer);
-      if (!lost) postState();
+      var plan = data.plan || {};
+      var replyId = data.replyId;
+      runAction(plan).then(function (answer) {
+        answer.replyId = replyId;
+        post(answer);
+        if (!lost) postState();
+      }, function (error) {
+        post({
+          kind: 'playroom-step',
+          type: 'actionDone',
+          ok: false,
+          error: error && error.message ? error.message : String(error),
+          replyId: replyId
+        });
+      });
     }
   });
 
@@ -1244,6 +1326,7 @@ export const STEP_RUNTIME = String.raw`
   window.addEventListener('load', function () {
     muteAll();
     postState({ loaded: true });
+    armReadyTimer();
   });
 
   post({ kind: 'playroom-step', type: 'hello', webgl: !webglMissing, readyAfterMs: readyAfterMs, storagePrefix: STORE_PREFIX });
